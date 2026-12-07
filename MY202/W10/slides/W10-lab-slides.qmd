@@ -1,0 +1,1984 @@
+---
+title: "Finding themes in text: similarity and topics"
+subtitle: "MY202 · Lab 10"
+author: "Jonas Weinert"
+institute:
+  - "Department of Methodology"
+  - "London School of Economics and Political Science"
+date: today
+date-format: "D MMMM YYYY"
+footer: "MY202 · Lab 10 · Finding themes in text"
+
+logos:
+  - "../../_extensions/lse/lse-logo.svg"
+
+format:
+  lse-revealjs:
+    embed-resources: true
+    fragments: true
+
+execute:
+  echo: true
+  message: false
+  warning: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+# Every plot of lab data on these slides is the notebook's own chunk (my202-10-lab-student.qmd; the line numbers
+# on the slides refer to it). The data sit next to the notebook in W10/notebooksanddata/data (git-ignored).
+library("quanteda")
+library("quanteda.textmodels")
+library("quanteda.textstats")
+library("stm")
+library("tidystm")
+library("tidyverse")
+knitr::opts_knit$set(root.dir = "../notebooksanddata")
+options(width = 50, tibble.print_min = 4, tibble.print_max = 4, pillar.max_extra_cols = 0)
+
+theme_slide <- function() {
+  theme_minimal(base_size = 15) +
+    theme(panel.grid.minor = element_blank(), legend.position = "bottom",
+          plot.title = element_text(size = 13.5, face = "bold"), plot.title.position = "plot")
+}
+red <- "#E2001A"; dark <- "#8C0014"; pink <- "#F28A94"; grey <- "#6B6B6B"; navy <- "#1F4E79"; green <- "#1D7A46"
+pct <- function(x, d = 0) paste0(formatC(100 * x, format = "f", digits = d), "%")
+big <- function(x) format(round(x), big.mark = ",")
+f2 <- function(x) formatC(x, format = "f", digits = 2)
+esc <- function(x) htmltools::htmlEscape(x)
+cosine <- function(x, y) sum(x * y) / sqrt(sum(x^2) * sum(y^2))
+```
+
+```{r}
+#| label: data
+#| include: false
+# ---- Part I, as in the notebook (student lines 60–80). The chunk at 68–78 is empty in the workbook: this is the solution.
+nhs_reviews <- read_csv("data/NHS-reviews.csv") |> as_tibble() |> drop_na(review_positive)
+nhs_dfm <-
+  nhs_reviews |>
+  corpus(text_field = "review_text") |>
+  tokens(remove_punct = TRUE, remove_symbols = TRUE, remove_numbers = TRUE) |>
+  tokens_remove(pattern = stopwords("en")) |>
+  dfm() |>
+  dfm_trim(min_termfreq = 12)
+nt <- ntoken(nhs_dfm)
+stopifnot(nrow(nhs_dfm) == 1986, nfeat(nhs_dfm) == 1033, all(nt > 0))
+
+# ---- Part II, as in the notebook (lines 86–107)
+nhs_tfidf <- nhs_dfm |> dfm_tfidf(scheme_tf = "prop")
+nhs_lsa <- textmodel_lsa(nhs_tfidf, nd = 10)
+
+# line 84–94: with raw counts the first LSA dimension is mostly review length. The slide quotes both correlations.
+lsa_counts <- textmodel_lsa(dfm_tfidf(nhs_dfm), nd = 10)
+len_r_counts <- max(abs(cor(lsa_counts$docs, nt)))
+len_r_prop <- max(abs(cor(nhs_lsa$docs, nt)))
+stopifnot(len_r_counts > 0.95, len_r_prop < 0.5)
+
+# the same word in a short and a long review: why proportions
+staff_once <- which(as.numeric(nhs_dfm[, "staff"]) == 1)
+i_short <- staff_once[nt[staff_once] >= 4 & nt[staff_once] <= 6][1]
+i_long <- staff_once[nt[staff_once] >= 55 & nt[staff_once] <= 70][1]
+stopifnot(!is.na(i_short), !is.na(i_long))
+tf_short <- 1 / nt[[i_short]]; tf_long <- 1 / nt[[i_long]]
+
+# the pair with no word in common (the slide says: no shared word, and the LSA cosine is high)
+pa <- which(startsWith(nhs_reviews$review_text, "Hiyos is an amazing practice"))
+pb <- which(startsWith(nhs_reviews$review_text, "I been with them over years"))
+stopifnot(length(pa) == 1, length(pb) == 1)
+tok_pair <- tokens(corpus(nhs_reviews, text_field = "review_text"), remove_punct = TRUE) |> tokens_tolower() |> tokens_remove(stopwords("en")) |> as.list()
+cos_tfidf <- cosine(as.numeric(nhs_tfidf[pa, ]), as.numeric(nhs_tfidf[pb, ]))
+cos_lsa <- cosine(nhs_lsa$docs[pa, ], nhs_lsa$docs[pb, ])
+stopifnot(length(intersect(tok_pair[[pa]], tok_pair[[pb]])) == 0, cos_tfidf == 0, cos_lsa > 0.85)
+
+# loadings (lines 113–129) and the signs we describe
+load_of <- function(i) sort(nhs_lsa$features[, i], decreasing = TRUE)
+top_of <- function(i, k = 7) names(load_of(i))[1:k]
+bot_of <- function(i, k = 7) names(rev(load_of(i)))[1:k]
+stopifnot(all(c("call", "get", "appointment") %in% top_of(2)), all(c("jab", "flu") %in% bot_of(2)),
+          all(c("jab", "flu") %in% top_of(3)), all(c("staff", "helpful") %in% bot_of(3)), all(c("staff", "friendly") %in% top_of(1)))
+lsa_table <- function(dims = 1:5, k = 7, hi = NULL) {
+  cell <- function(w, d) paste0("<td", if (d %in% hi) ' class="hi"' else "", ">", w, "</td>")
+  head_row <- paste0("<tr><th></th>", paste0("<th", ifelse(dims %in% hi, ' class="hi"', ""), ">Dimension ", dims, "</th>", collapse = ""), "</tr>")
+  rows <- function(f, lab, cls) map_chr(1:k, \(r) paste0('<tr class="', cls, if (r == 1) " first" else "", '"><td class="pole">', if (r == 1) lab else "", "</td>",
+                                                       paste0(map2_chr(map_chr(dims, \(d) f(d)[r]), dims, cell), collapse = ""), "</tr>"))
+  paste0('<table class="lsa-t">', head_row, paste(rows(top_of, "Top 7", "top"), collapse = ""), paste(rows(bot_of, "Bottom 7", "bot"), collapse = ""), "</table>")
+}
+
+# scores (lines 142–166): the two ends of dimension 2, as short reviews
+d2 <- nhs_lsa$docs[, 2]; short <- which(nt <= 14)
+i_d2_top <- short[order(-d2[short])][1]; i_d2_bot <- short[order(d2[short])][1]
+lsa_docs <- tibble(dim1 = nhs_lsa$docs[, 1], dim2 = nhs_lsa$docs[, 2], review = nhs_reviews$review_text)
+stopifnot(str_detect(nhs_reviews$review_text[i_d2_top], "appointment|phone|call"), str_detect(nhs_reviews$review_text[i_d2_bot], "jab"))
+stopifnot(all(rownames(nhs_lsa$docs) == docnames(nhs_dfm)))
+
+# similarity (lines 173–249)
+nhs_similarity <- textstat_simil(as.dfm(nhs_lsa$docs), method = "cosine", margin = "documents") |> as.matrix()
+sim_vals <- nhs_similarity[upper.tri(nhs_similarity)]
+sim_q <- quantile(sim_vals, c(.5, .99))
+sm <- nhs_similarity; diag(sm) <- NA; sm[lower.tri(sm)] <- NA
+best <- which(sm == max(sm, na.rm = TRUE), arr.ind = TRUE)[1, ]
+best_sim <- sm[best[1], best[2]]
+n_pairs <- length(sim_vals)
+stopifnot(n_pairs == 1986 * 1985 / 2, best_sim > 0.99, startsWith(nhs_reviews$review_text[best[1]], "Following a telephone call with a GP"))
+
+# ---- Part III, as in the notebook (lines 263–319)
+nhs_tm <- stm(nhs_dfm, K = 10, verbose = FALSE)
+positive <- docvars(nhs_dfm)$review_positive
+nhs_tm_prev <- stm(nhs_dfm, K = 10, prevalence = ~ positive, verbose = FALSE)
+set.seed(123)
+effects <- estimateEffect(1:10 ~ positive, nhs_tm_prev)
+frex <- labelTopics(nhs_tm)$frex
+frex_prev <- labelTopics(nhs_tm_prev)$frex
+# The topic names are ours. They hold only while the top words are the ones we read; a different package version fails the render.
+topic_names <- c("Consultations and results", "Prescriptions and the website", "Praise for the staff", "Booking appointments", "Blood tests",
+                 "Flu and Covid jabs", "Family and the team", "Phoning the practice", "The vaccination process", "Friendly advice")
+topic_key <- c("consultation", "repeat", "nurses", "book", "blood", "jab", "family", "told", "vaccine", "advice")
+stopifnot(all(map2_lgl(topic_key, 1:10, \(w, k) w %in% frex[k, ])), all(map2_lgl(topic_key, 1:10, \(w, k) w %in% frex_prev[k, ])))
+topic_lab <- paste0(1:10, " · ", topic_names)
+
+eff <- extract.estimateEffect(effects, "positive", model = nhs_tm_prev, method = "difference", cov.value1 = "Positive", cov.value2 = "Negative") |> as_tibble()
+est <- function(k) eff$estimate[eff$topic == k]
+# the effects say: phoning (8) and booking (4) are the negative topics, praise (3) the most positive; and they match the raw group means
+raw_diff <- colMeans(nhs_tm_prev$theta[positive == "Positive", ]) - colMeans(nhs_tm_prev$theta[positive == "Negative", ])
+stopifnot(which.min(eff$estimate) == 8, order(eff$estimate)[2] == 4, which.max(eff$estimate) == 3, eff$ci.upper[8] < 0, eff$ci.lower[3] > 0,
+          max(abs(raw_diff - eff$estimate)) < 0.05, est(8) < -0.15)
+
+# one real review that mixes two topics (the slides show its topic shares)
+ex <- which(startsWith(nhs_reviews$review_text, "Terrible ... can take 2 weeks"))
+stopifnot(length(ex) == 1, nhs_reviews$review_positive[ex] == "Negative")
+theta_ex <- nhs_tm$theta[ex, ]
+stopifnot(order(-theta_ex)[1:2] == c(4, 2), theta_ex[4] > 0.4, theta_ex[2] > 0.3)
+
+# where a word's probability sits: share of the word's weight in each topic (stm's own exclusivity)
+beta <- exp(nhs_tm$beta$logbeta[[1]]); colnames(beta) <- nhs_tm$vocab
+excl <- sweep(beta, 2, colSums(beta), "/")
+
+# ---- How many topics (lines 335–361). 16 seconds.
+k_search <- searchK(nhs_dfm, K = seq(4, 20, 4), N = 500, heldout.seed = 123, verbose = FALSE)
+kr <- k_search$results |> as_tibble() |> mutate(across(everything(), \(x) as.numeric(unlist(x))))
+stopifnot(which.max(kr$exclus) == 4, all(diff(kr$exclus)[1:3] > 0), diff(kr$exclus)[1] > 3 * diff(kr$exclus)[3], all(diff(kr$lbound) > 0),
+          all(diff(kr$lbound) < 3000), kr$semcoh[1] > kr$semcoh[4], all(kr$residual > 1), all(diff(kr$residual) < 0))
+```
+
+```{r}
+#| label: visuals
+#| include: false
+# ---- The café, with no labels: six made-up reviews and three themes nobody gave us
+cafe <- tibble(
+  review = c("The coffee was cold and bitter.", "Lovely coffee, the best flat white in town.",
+             "The staff were friendly and kind.", "Our waiter was polite and quick.",
+             "We waited an hour for a table.", "Such a long queue, we waited ages."),
+  theme = rep(c("coffee", "service", "waiting"), each = 2))
+cafe_dfm <- corpus(cafe, text_field = "review") |> tokens(remove_punct = TRUE) |> tokens_remove(stopwords("en")) |> dfm()
+stopifnot(sum(cafe_dfm[3, ] > 0 & cafe_dfm[4, ] > 0) == 0, sum(cafe_dfm[1, ] > 0 & cafe_dfm[2, ] > 0) == 1, sum(cafe_dfm[5, ] > 0 & cafe_dfm[6, ] > 0) == 1)
+th_lab <- function(h, frag = NULL) paste0('<span class="bw-lab th-', h, if (is.null(frag)) "" else paste0(' fragment" data-fragment-index="', frag), '">', h, "</span>")
+hl <- function(x, words, cls, idx) str_replace_all(x, regex(paste0("\\b(", paste(words, collapse = "|"), ")\\b"), ignore_case = TRUE),
+                                                   paste0('<span class="fragment hlw ', cls, '" data-fragment-index="', idx, '">\\1</span>'))
+# click 1 the themes appear, click 2 the words that gave them away are boxed
+cafe_panel <- function() {
+  rows <- map_chr(1:6, function(i) {
+    txt <- esc(cafe$review[i]) |> hl("coffee", "c", 2) |> hl(c("staff", "waiter"), "s", 2) |> hl("waited", "w", 2)
+    paste0('<div class="bw-row">', th_lab(cafe$theme[i], frag = 1), '<div class="bw-body">', txt, "</div></div>")
+  })
+  paste0('<div class="bw"><p class="bw-title">Six reviews of a café (made up)</p>', paste(rows, collapse = ""), "</div>")
+}
+
+# ---- TF as a share (the slide on proportions)
+tf_step <- function(s) {
+  d <- tibble(who = factor(c(paste0("Short review (", nt[[i_short]], " words)"), paste0("Long review (", nt[[i_long]], " words)")),
+                           levels = c(paste0("Long review (", nt[[i_long]], " words)"), paste0("Short review (", nt[[i_short]], " words)"))),
+              value = if (s == 1) c(1, 1) else c(tf_short, tf_long),
+              label = if (s == 1) c("1 use of “staff”", "1 use of “staff”") else c(paste0(pct(tf_short), " of the review"), paste0(pct(tf_long, 1), " of the review")))
+  ggplot(d, aes(value, who)) +
+    geom_col(fill = if (s == 1) grey else navy, width = 0.5) +
+    geom_text(aes(label = label), hjust = -0.06, size = 5.2, fontface = "bold", colour = "#1A1A1A") +
+    scale_x_continuous(limits = c(0, 1.9), expand = c(0, 0)) +
+    theme_slide() + theme(panel.grid = element_blank(), axis.text.x = element_blank(), axis.text.y = element_text(size = 15, face = "bold", colour = "#1A1A1A")) +
+    labs(x = NULL, y = NULL, title = c("1 · Raw count: “staff” is in both reviews, once", "2 · Proportion: how much of the review is “staff”?")[s])
+}
+
+# ---- Cosine versus distance: three made-up reviews, each counted on two kinds of word
+vec <- tibble(id = c("A", "B", "C"), x = c(4, 8, 1), y = c(1, 4, 4),
+              what = c("A: short, mostly about staff", "B: long, mostly about staff", "C: short, mostly about waiting"))
+v_of <- function(i) unlist(vec[i, c("x", "y")])
+ang <- function(i) atan2(vec$y[i], vec$x[i])
+dist_ab <- sqrt(sum((v_of(1) - v_of(2))^2)); dist_ac <- sqrt(sum((v_of(1) - v_of(3))^2))
+cos_ab <- cosine(v_of(1), v_of(2)); cos_ac <- cosine(v_of(1), v_of(3))
+deg <- function(i, j) round(abs(ang(i) - ang(j)) * 180 / pi)
+# C is nearer to A, B points more the same way; and the arrows of A and B must be visibly apart on the slide
+stopifnot(dist_ac < dist_ab, cos_ab > 0.95, cos_ac < 0.6, deg(1, 2) >= 10)
+arc <- function(i, j, r) { a <- seq(ang(i), ang(j), length.out = 40); tibble(x = r * cos(a), y = r * sin(a)) }
+cos_step <- function(s) {
+  cols <- c(A = "#3A3A3A", B = navy, C = red)
+  p <- ggplot(vec) +
+    scale_colour_manual(values = cols, guide = "none") +
+    scale_x_continuous(breaks = 0:11) + scale_y_continuous(breaks = 0:5) +
+    coord_fixed(xlim = c(0, 11.8), ylim = c(0, 5.5), expand = FALSE) +
+    theme_slide() + theme(plot.margin = margin(5, 10, 5, 5)) +
+    labs(x = "Words about staff", y = "Words about waiting",
+         title = c("1 · Three reviews, counted on two kinds of word", "2 · Each review is an arrow from 0",
+                   "3 · By distance between the tips: C is nearer to A", "4 · By the angle between the arrows: B is nearer to A")[s])
+  if (s == 3) p <- p +
+    geom_segment(data = vec[2:3, ], aes(x = vec$x[1], y = vec$y[1], xend = x, yend = y), colour = "black", linetype = "dashed", linewidth = 0.8) +
+    annotate("label", x = 6.6, y = 2.25, label = paste0("A to B: ", f2(dist_ab)), size = 4.6, label.size = 0, fontface = "bold") +
+    annotate("label", x = 3.1, y = 2.95, label = paste0("A to C: ", f2(dist_ac)), size = 4.6, label.size = 0, fontface = "bold")
+  if (s == 4) p <- p +
+    geom_path(data = arc(1, 2, 3.6), aes(x, y), colour = navy, linewidth = 1.3) +
+    geom_path(data = arc(1, 3, 2.4), aes(x, y), colour = red, linewidth = 1.3) +
+    annotate("label", x = 5.0, y = 1.62, label = paste0(deg(1, 2), "° apart: cosine ", f2(cos_ab)), hjust = 0, size = 4.6, label.size = 0, colour = navy, fontface = "bold") +
+    annotate("label", x = 1.2, y = 3.05, label = paste0(deg(1, 3), "° apart: cosine ", f2(cos_ac)), hjust = 0, size = 4.6, label.size = 0, colour = red, fontface = "bold")
+  if (s >= 2) p <- p + geom_segment(aes(x = 0, y = 0, xend = x, yend = y, colour = id), linewidth = 1.6, arrow = arrow(length = unit(0.14, "in"), type = "closed"))
+  p + geom_point(aes(x, y, colour = id), size = 4) +
+    geom_text(aes(x = c(4.35, 11.6, 0.3), y = c(0.62, 4.6, 4.6), label = paste0(what, " (", x, ", ", y, ")"), colour = id),
+              hjust = c(0, 1, 0), size = 4.2, fontface = "bold")
+}
+
+# ---- Does a dimension only measure length? Counts against proportions, on the lab data
+jc <- which.max(abs(cor(lsa_counts$docs, nt))); jp <- which.max(abs(cor(nhs_lsa$docs, nt)))
+len_plot <- function() {
+  flip <- function(x) x * sign(cor(x, nt))
+  bind_rows(tibble(scheme = paste0("Raw counts: correlation ", f2(len_r_counts)), n = nt, score = flip(lsa_counts$docs[, jc])),
+            tibble(scheme = paste0("Proportions: correlation ", f2(len_r_prop)), n = nt, score = flip(nhs_lsa$docs[, jp]))) |>
+    mutate(scheme = fct_inorder(scheme)) |>
+    ggplot(aes(n, score)) + geom_point(alpha = 0.25, size = 0.9, colour = navy) +
+    facet_wrap(~ scheme, scales = "free_y") +
+    theme_slide() + theme(axis.text.y = element_blank(), strip.text = element_text(size = 12.5, face = "bold", hjust = 0)) +
+    labs(x = "Words in the review", y = "Score on a dimension", title = "3 · Is a dimension just the length of the review?")
+}
+
+# ---- LSA on a table small enough to read: eight made-up reviews, eight words, two groups that keep company
+toy <- c("staff friendly", "team helpful", "staff helpful", "team friendly helpful", "phone wait", "call hold", "phone hold", "call wait hold")
+toy_words <- c("staff", "team", "friendly", "helpful", "phone", "call", "wait", "hold")
+toy_dfm <- dfm(tokens(toy))[, toy_words]
+toy_lsa <- textmodel_lsa(toy_dfm, nd = 2)
+toy_cos_before <- cosine(as.numeric(toy_dfm[1, ]), as.numeric(toy_dfm[2, ]))
+toy_cos_after <- cosine(toy_lsa$docs[1, ], toy_lsa$docs[2, ])
+# the slide says: reviews 1 and 2 share no word; after LSA they point the same way; and the phone reviews point elsewhere
+stopifnot(toy_cos_before == 0, toy_cos_after > 0.99, abs(cosine(toy_lsa$docs[1, ], toy_lsa$docs[5, ])) < 0.01)
+toy_lab <- paste0(1:8, " · ", toy)
+toy_step <- function(s) {
+  if (s <= 2) {
+    d <- expand_grid(r = 1:8, w = toy_words) |>
+      mutate(n = map2_dbl(r, w, \(r, w) as.numeric(toy_dfm[r, w])), grp = if_else(w %in% toy_words[1:4], "people", "phone"),
+             review = factor(toy_lab[r], levels = rev(toy_lab)), w = factor(w, levels = toy_words),
+             fill = case_when(n == 0 ~ "empty", s == 1 ~ "plain", .default = grp))
+    p <- ggplot(d, aes(w, review)) +
+      geom_tile(aes(fill = fill), colour = "white", linewidth = 1.5) +
+      geom_text(aes(label = if_else(n > 0, "1", "")), colour = "white", fontface = "bold", size = 5) +
+      scale_fill_manual(values = c(empty = "#EFEFEF", plain = "#6B6B6B", people = navy, phone = red), guide = "none") +
+      scale_x_discrete(position = "top") +
+      theme_slide() + theme(panel.grid = element_blank(), axis.text.x = element_text(size = 10.5, face = "bold", colour = "#1A1A1A"),
+                            axis.text.y = element_text(size = 12, colour = "#1A1A1A", face = if_else(rev(1:8) <= 2, "bold", "plain"))) +
+      labs(x = NULL, y = NULL, title = c("1 · Eight short reviews as a table of counts", "2 · Two families of words that keep company")[s])
+    p <- p + annotate("rect", xmin = 0.5, xmax = 8.5, ymin = 6.5, ymax = 8.5, fill = NA, colour = "black", linewidth = 1.1)
+    return(p)
+  }
+  # the sign of a dimension is arbitrary: orient both so that the reviews lie to the right of 0 and the staff family above it
+  sx <- sign(mean(toy_lsa$docs[, 1])); sy <- sign(mean(toy_lsa$docs[1:4, 2]))
+  d <- tibble(x = sx * toy_lsa$docs[, 1], y = sy * toy_lsa$docs[, 2], lab = toy_lab, grp = rep(c("people", "phone"), each = 4), pair = 1:8 <= 2)
+  stopifnot(all(d$x > 0), all(d$y[1:4] > 0), all(d$y[5:8] < 0), min(diff(sort(d$y[1:4]))) > 0.04, min(diff(sort(d$y[5:8]))) > 0.04)
+  far <- d |> group_by(grp) |> slice_max(x^2 + y^2, n = 1)
+  ggplot(d, aes(x, y, colour = grp)) +
+    geom_hline(yintercept = 0, colour = "#BDBDBD") + geom_vline(xintercept = 0, colour = "#BDBDBD") +
+    geom_segment(data = far, aes(x = 0, y = 0, xend = x * 1.15, yend = y * 1.15), linewidth = 0.8, linetype = "dashed") +
+    geom_point(aes(size = pair)) +
+    # reviews 3 and 7 sit between two others on their line: label them on the other side
+    geom_text(aes(label = lab, fontface = if_else(pair, "bold", "plain")), hjust = if_else(1:8 %in% c(3, 7), 1, 0), nudge_x = if_else(1:8 %in% c(3, 7), -0.035, 0.035), size = 4.6) +
+    annotate("point", x = 0, y = 0, size = 3, colour = "black") +
+    annotate("text", x = -0.02, y = 0, label = "0", hjust = 1, size = 4.6) +
+    scale_colour_manual(values = c(people = navy, phone = red), guide = "none") + scale_size_manual(values = c(`TRUE` = 5, `FALSE` = 3), guide = "none") +
+    coord_cartesian(xlim = c(-0.22, 1.15), ylim = c(-0.66, 0.66), expand = FALSE) +
+    theme_slide() + theme(axis.text = element_blank(), panel.grid = element_blank()) +
+    labs(x = "New dimension 1", y = "New dimension 2", title = "3 · After LSA: two numbers per review, instead of eight")
+}
+
+# ---- A dimension is a scale: the words of dimension 2 by their loading, and two real reviews that use them
+dim_d <- tibble(word = c(top_of(2), bot_of(2)), pole = rep(c("top", "bot"), each = 7), y = c(7:1, 7:1)) |>
+  mutate(loading = nhs_lsa$features[word, 2], in_top = word %in% tok_pair[[i_d2_top]], in_bot = word %in% tok_pair[[i_d2_bot]])
+stopifnot(sum(dim_d$in_top & dim_d$pole == "top") >= 2, sum(dim_d$in_bot & dim_d$pole == "bot") >= 2,
+          !any(dim_d$in_top & dim_d$pole == "bot"), all(dim_d$loading[dim_d$pole == "top"] > 0), all(dim_d$loading[dim_d$pole == "bot"] < 0))
+dim_step <- function(s) {
+  p <- ggplot(dim_d, aes(loading, y)) +
+    geom_vline(xintercept = 0, linewidth = 0.7) +
+    scale_colour_manual(values = c(top = navy, bot = red), guide = "none") +
+    scale_x_continuous(limits = c(-0.56, 0.32)) +
+    theme_slide() + theme(panel.grid.major.y = element_blank(), axis.text.y = element_blank()) +
+    labs(x = "Loading on dimension 2", y = NULL,
+         title = c("1 · Dimension 2: every word has a place on the scale", "2 · A review that uses words from one end …", "3 · … and one that uses words from the other")[s])
+  mark <- if (s == 2) dim_d$in_top else if (s == 3) dim_d$in_bot else rep(FALSE, nrow(dim_d))
+  p + geom_text(data = dim_d[!mark, ], aes(label = word, colour = pole, hjust = if_else(pole == "top", 0, 1)), size = 5, fontface = "bold", alpha = if (s == 1) 1 else 0.35) +
+    geom_label(data = dim_d[mark, ], aes(label = word, colour = pole, hjust = if_else(pole == "top", 0, 1)), size = 5.4, fontface = "bold", label.size = 0.9, fill = "#FFF6DB")
+}
+
+# ---- A review as a mix: each word of the example review, coloured by the topic it most likely came from
+ex_tok <- as.list(tokens(nhs_reviews$review_text[ex]))[[1]]
+ex_top <- map_int(ex_tok, \(w) { w <- tolower(w); if (w %in% nhs_tm$vocab) which.max(theta_ex * beta[, w]) else NA_integer_ })
+stopifnot(sum(ex_top == 4, na.rm = TRUE) >= 5, sum(ex_top == 2, na.rm = TRUE) >= 5, all(ex_top[tolower(ex_tok) == "appointment"] == 4), all(ex_top[tolower(ex_tok) == "prescription"] == 2))
+review_coloured <- function(frag = NULL) {
+  cls <- case_when(is.na(ex_top) ~ "off", ex_top == 4 ~ "s", ex_top == 2 ~ "c", .default = "o")
+  open <- if (is.null(frag)) paste0('<span class="hlw visible ', cls, '">') else paste0('<span class="fragment hlw ', cls, '" data-fragment-index="', frag, '">')
+  sep <- if_else(str_detect(ex_tok, "^[[:punct:]]+$") & ex_tok != "...", "", " ")
+  str_trim(paste0(sep, open, esc(ex_tok), "</span>", collapse = ""))
+}
+brown <- "#8A5A00"
+lists_plot <- function() {
+  map_dfr(c(4, 2), \(k) tibble(topic = paste0("Topic ", k), word = frex[k, ], p = beta[k, frex[k, ]])) |>
+    mutate(topic = fct_inorder(topic), key = fct_reorder(paste(word, topic, sep = "___"), p)) |>
+    ggplot(aes(p, key, fill = topic)) + geom_col(width = 0.7, show.legend = FALSE) +
+    facet_wrap(~ topic, scales = "free") + scale_y_discrete(labels = \(x) sub("___.*", "", x)) +
+    scale_fill_manual(values = c(`Topic 4` = navy, `Topic 2` = brown)) + scale_x_continuous(labels = NULL, expand = expansion(mult = c(0, 0.05))) +
+    theme_slide() + theme(panel.grid = element_blank(), axis.text.y = element_text(size = 14, colour = "#1A1A1A"), strip.text = element_text(size = 15, face = "bold", hjust = 0)) +
+    labs(x = "Weight of the word in the topic", y = NULL, title = "Two of the ten topics: each is a list of words with weights")
+}
+
+# ---- Frequent or exclusive: the top words of topics 4 and 8 by probability and by FREX
+prob8 <- labelTopics(nhs_tm, n = 8)$prob
+shared48 <- intersect(prob8[4, ], prob8[8, ])
+stopifnot(all(c("phone", "get") %in% shared48), length(intersect(frex[4, ], frex[8, ])) == 0,
+          max(excl[, "phone"]) < 0.5, sum(excl[, "phone"] > 0.1) >= 3, max(excl[, "told"]) > 0.75, which.max(excl[, "told"]) == 8)
+word_lists <- function(m, title, frag = NULL) {
+  pill <- function(w) if (!is.null(frag) && w %in% shared48) paste0('<span class="tk fragment hlw same" data-fragment-index="', frag, '">', esc(w), "</span>") else paste0('<span class="tk">', esc(w), "</span>")
+  row <- function(k) paste0('<div class="bw-row"><span class="bw-lab th-topic">Topic ', k, '</span><div class="bw-body">', paste(map_chr(m[k, ], pill), collapse = ""), "</div></div>")
+  paste0('<div class="bw" style="min-height:150px"><p class="bw-title">', title, "</p>", row(4), row(8), "</div>")
+}
+
+# ---- The effect of a column, built up: the average share of each topic in negative and in positive reviews
+grp_means <- tibble(topic = 1:10, Negative = colMeans(nhs_tm_prev$theta[positive == "Negative", ]), Positive = colMeans(nhs_tm_prev$theta[positive == "Positive", ])) |>
+  mutate(label = factor(topic_lab[topic], levels = topic_lab[order(eff$estimate)]))
+dumb_step <- function(s) {
+  p <- ggplot(grp_means, aes(y = label)) +
+    scale_x_continuous(labels = scales::percent, limits = c(0, 0.33)) +
+    scale_colour_manual(values = c(`Negative reviews` = red, `Positive reviews` = navy), name = NULL) +
+    theme_slide() + theme(panel.grid.major.y = element_blank(), axis.text.y = element_text(size = 13.5, colour = "#1A1A1A")) +
+    labs(x = "Average share of the topic", y = NULL, title = c("1 · How much of a negative review is each topic?", "2 · And of a positive review? The gap is what we want")[s])
+  if (s == 2) p <- p + geom_segment(aes(x = Negative, xend = Positive, yend = label), colour = "#9A9A9A", linewidth = 1.6) +
+    geom_point(aes(Positive, colour = "Positive reviews"), size = 4)
+  p + geom_point(aes(Negative, colour = "Negative reviews"), size = 4)
+}
+
+# ---- Semantic coherence, shown: do a topic's most probable words turn up in the same reviews?
+top5 <- labelTopics(nhs_tm, n = 5)$prob
+has <- as.matrix(nhs_dfm) > 0
+cooc <- map_dbl(1:10, \(k) mean(unlist(map(top5[k, ], \(a) map_dbl(setdiff(top5[k, ], a), \(b) mean(has[has[, a], b]))))))
+sem_coh <- semanticCoherence(nhs_tm, convert(nhs_dfm, to = "stm")$documents)
+k_hi <- which.max(sem_coh); k_lo <- which.min(sem_coh)
+stopifnot(cooc[k_hi] > 1.5 * cooc[k_lo], cor(cooc, sem_coh) > 0.7)
+coh_plot <- function() {
+  tibble(k = c(k_hi, k_lo)) |> mutate(lab = paste0("Topic ", k, ": ", map_chr(k, \(k) paste(top5[k, ], collapse = ", "))), v = cooc[k], lab = fct_reorder(lab, v)) |>
+    ggplot(aes(v, lab)) + geom_col(fill = navy, width = 0.5) +
+    geom_text(aes(label = pct(v)), hjust = -0.15, size = 5.2, fontface = "bold") +
+    geom_text(aes(x = 0.005, y = as.numeric(lab) + 0.42, label = lab), hjust = 0, size = 4.4, fontface = "bold") +
+    scale_x_continuous(limits = c(0, 0.6), expand = c(0, 0)) +
+    theme_slide() + theme(panel.grid = element_blank(), axis.text = element_blank()) +
+    labs(x = "A review has one of the words: how often does it have another?", y = NULL, title = "Coherent: a topic's top words turn up in the same reviews")
+}
+
+# ---- The notebook's plots (same code as the student workbook, larger text for the room)
+scores_plot <- function(label = FALSE) {
+  p <- ggplot(lsa_docs, aes(x = dim1, y = dim2)) +
+    geom_point(alpha = 0.35, colour = "grey30") +
+    geom_hline(yintercept = 0, linetype = "dashed") +
+    geom_vline(xintercept = 0, linetype = "dashed") +
+    labs(x = "LSA dimension 1", y = "LSA dimension 2") +
+    theme_minimal(base_size = 14) + theme(panel.grid.minor = element_blank())
+  if (label) {
+    ends <- lsa_docs[c(i_d2_top, i_d2_bot), ] |> mutate(review = str_wrap(review, 30), col = c(red, navy))
+    p <- p + geom_point(data = ends, size = 3.4, colour = ends$col) +
+      geom_label(data = ends, aes(x = dim1 + c(0.004, -0.004), y = dim2 + c(-0.035, 0.0), label = review), colour = ends$col, size = 3.3,
+                 hjust = c(0, 1), vjust = c(0.5, 0.5), label.size = 0.6, fontface = "bold", lineheight = 0.95) +
+      coord_cartesian(xlim = c(-0.012, 0.085), ylim = c(-0.24, 0.04))
+  }
+  p
+}
+sim_plot <- function() {
+  tibble(similarity = sim_vals) |>
+    ggplot(aes(x = similarity)) +
+    geom_density(fill = "steelblue", alpha = 0.4) +
+    geom_vline(xintercept = best_sim, colour = red, linewidth = 0.9) +
+    annotate("label", x = best_sim, y = Inf, label = paste0("the pair we look at: ", round(best_sim, 3)), hjust = 1.05, vjust = 1.3, size = 4, colour = red, fontface = "bold", label.size = 0) +
+    labs(x = "Cosine similarity", y = "Density") +
+    theme_minimal(base_size = 14) + theme(panel.grid.minor = element_blank())
+}
+mix_plot <- function() {
+  tibble(topic = factor(topic_lab, levels = rev(topic_lab)), share = theta_ex, k = case_when(1:10 == 4 ~ "four", 1:10 == 2 ~ "two", .default = "rest")) |>
+    ggplot(aes(share, topic, fill = k)) +
+    geom_col(width = 0.7, show.legend = FALSE) +
+    geom_text(aes(label = if_else(share >= 0.05, pct(share), "")), hjust = -0.1, size = 4.6, fontface = "bold") +
+    scale_fill_manual(values = c(four = navy, two = "#8A5A00", rest = "#B8B8B8")) +
+    scale_x_continuous(limits = c(0, 0.62), labels = scales::percent, expand = c(0, 0)) +
+    theme_slide() + theme(panel.grid.major.y = element_blank(), axis.text.y = element_text(size = 13.5, colour = "#1A1A1A")) +
+    labs(x = "Share of the review's words", y = NULL, title = "The review as a mix of the ten topics")
+}
+excl_plot <- function(words = c("phone", "told")) {
+  map_dfr(words, \(w) tibble(word = w, topic = 1:10, share = excl[, w])) |>
+    mutate(word = factor(word, levels = words), top = share == ave(share, word, FUN = max)) |>
+    ggplot(aes(factor(topic), share, fill = top)) +
+    geom_col(width = 0.72, show.legend = FALSE) +
+    facet_wrap(~ word, nrow = 1, labeller = as_labeller(\(x) paste0("“", x, "”"))) +
+    scale_fill_manual(values = c(`TRUE` = navy, `FALSE` = "#B8B8B8")) +
+    scale_y_continuous(labels = scales::percent, limits = c(0, 1), expand = c(0, 0)) +
+    theme_slide() + theme(panel.grid.major.x = element_blank(), strip.text = element_text(size = 16, face = "bold", hjust = 0)) +
+    labs(x = "Topic", y = "Share of use", title = "Where does each word's use sit?")
+}
+topic_table <- function(names_shown = TRUE) {
+  rows <- map_chr(1:10, \(k) paste0("<tr><td class='n'>", k, "</td><td class='w'>", paste(frex[k, ], collapse = ", "), "</td><td class='nm'>",
+                                    '<span class="fragment" data-fragment-index="1">', topic_names[k], "</span></td></tr>"))
+  paste0('<table class="topic-t"><tr><th></th><th>Top 7 words by FREX</th><th>A name</th></tr>', paste(rows, collapse = ""), "</table>")
+}
+eff_plot <- function() {
+  eff |>
+    mutate(label = factor(topic_lab[topic], levels = topic_lab[order(estimate)]), dir = estimate > 0) |>
+    ggplot(aes(estimate, label, colour = dir)) +
+    geom_vline(xintercept = 0) +
+    geom_linerange(aes(xmin = ci.lower, xmax = ci.upper), linewidth = 1.1) +
+    geom_point(size = 3.4) +
+    scale_colour_manual(values = c(`TRUE` = navy, `FALSE` = red), guide = "none") +
+    theme_slide() + theme(panel.grid.major.y = element_blank(), axis.text.y = element_text(size = 13.5, colour = "#1A1A1A")) +
+    labs(x = "Estimate (95% confidence interval)", y = NULL,
+         title = "Positive reviews compared with negative ones")
+}
+k_plot <- function() {
+  kr |>
+    pivot_longer(c(exclus, semcoh, lbound, residual), names_to = "metric", values_to = "value") |>
+    mutate(metric = case_when(metric == "exclus" ~ "Exclusivity", metric == "lbound" ~ "Lower Bound",
+                              metric == "residual" ~ "Residual Dispersion", .default = "Semantic Coherence")) |>
+    ggplot(aes(K, value, colour = metric)) +
+    facet_wrap(. ~ metric, scales = "free_y") +
+    geom_point(size = 2.2) + geom_line(linewidth = 0.9) +
+    scale_x_continuous(breaks = seq(4, 20, 4)) +
+    theme_minimal(base_size = 14) +
+    theme(panel.grid.minor = element_blank(), panel.grid.major.x = element_blank(),
+          strip.text = element_text(size = 15, hjust = 0, face = "bold"), legend.position = "none") +
+    ggsci::scale_colour_uchicago() +
+    labs(y = NULL)
+}
+```
+
+## Lab overview
+
+```{=html}
+<style>
+.bw { background: #fff; width: 100%; min-height: 392px; text-align: left; }
+.bw-title { font-family: "Montserrat", sans-serif; font-weight: 700; font-size: 0.56em; margin: 0 0 6px; color: #1A1A1A; }
+.bw-row { display: flex; align-items: center; gap: 12px; padding: 7px 0; border-bottom: 1px solid #E8E8E8; font-size: 0.56em; line-height: 1.45; min-height: 44px; }
+.bw-lab { display: inline-block; flex: 0 0 5.4em; width: 5.4em; text-align: center; font-family: "Montserrat", sans-serif; font-weight: 700; font-size: 0.8em; border-radius: 6px; padding: 2px 0; color: #fff; }
+.bw-lab.th-coffee { background: #8A5A00; } .bw-lab.th-service { background: #1F4E79; } .bw-lab.th-waiting { background: #6A3D9A; }
+.quote { font-size: 0.62em; line-height: 1.45; background: #F7F7F7; border-left: 4px solid #6B6B6B; border-radius: 0 8px 8px 0; padding: 8px 14px; margin: 0 0 0.5em; text-align: left; }
+.quote small { display: block; font-family: "Montserrat", sans-serif; font-weight: 700; font-size: 0.8em; color: #6B6B6B; margin-bottom: 2px; }
+.quote.sm { font-size: 0.5em; line-height: 1.4; padding: 6px 12px; }
+.reveal .slides section .fragment.hlw { opacity: 1; visibility: inherit; border: 1.5px solid transparent; border-radius: 5px; padding: 0 2px; transition: none; }
+.reveal .slides section .fragment.hlw.visible.c { background: #F6EBD2; border-color: #8A5A00; }
+.reveal .slides section .fragment.hlw.visible.s { background: #EAF1F8; border-color: #1F4E79; }
+.reveal .slides section .fragment.hlw.visible.w { background: #EFE7F6; border-color: #6A3D9A; }
+.reveal table.lsa-t { border-collapse: collapse; font-size: 0.5em; width: 100%; margin: 0; }
+.reveal table.lsa-t th { font-family: "Montserrat", sans-serif; font-weight: 700; padding: 4px 6px; border-bottom: 2px solid #1A1A1A; text-align: center; }
+.reveal table.lsa-t td { padding: 2px 6px; text-align: center; border-bottom: 1px solid #EEE; }
+.reveal table.lsa-t td.pole { text-align: left; font-family: "Montserrat", sans-serif; font-weight: 700; color: #6B6B6B; white-space: nowrap; }
+.reveal table.lsa-t tr.bot.first td { border-top: 2px solid #1A1A1A; }
+.reveal table.lsa-t tr.top td:not(.pole) { color: #1F4E79; } .reveal table.lsa-t tr.bot td:not(.pole) { color: #E2001A; }
+.reveal table.lsa-t td.hi, .reveal table.lsa-t th.hi { background: #FFF6DB; font-weight: 700; }
+.reveal table.topic-t { border-collapse: collapse; font-size: 0.55em; width: 100%; margin: 0; }
+.reveal table.topic-t th { font-family: "Montserrat", sans-serif; font-weight: 700; padding: 4px 6px; border-bottom: 2px solid #1A1A1A; text-align: left; }
+.reveal table.topic-t td { padding: 3px 6px; border-bottom: 1px solid #EEE; text-align: left; }
+.reveal table.topic-t td.n { font-family: "Montserrat", sans-serif; font-weight: 700; color: #6B6B6B; width: 2em; }
+.reveal table.topic-t td.nm { font-weight: 700; color: #1F4E79; width: 30%; }
+.tk { display: inline-block; border: 1.5px solid #C4C4C4; border-radius: 6px; padding: 0 6px; margin: 2px; background: #FAFAFA; }
+.bw-lab.th-topic { background: #6B6B6B; }
+.reveal .slides section .fragment.hlw.visible.o, .hlw.visible.o { background: #F2F2F2; border-color: #9A9A9A; }
+.reveal .slides section .fragment.hlw.visible.off { color: #A8A8A8; }
+.reveal .slides section .fragment.hlw.visible.same { background: #FFF6DB; border-color: #1A1A1A; border-style: dashed; }
+.reveal .slides section .tk.fragment.hlw { border: 1.5px solid #C4C4C4; padding: 0 6px; }
+.mx { display: flex; align-items: center; gap: 10px; justify-content: center; font-size: 0.72em; margin: 0.3em 0 0.5em; }
+.mx .box { border: 2px solid #1A1A1A; border-radius: 8px; padding: 10px 12px; text-align: center; background: #fff; font-family: "Montserrat", sans-serif; font-weight: 700; line-height: 1.3; }
+.mx .box small { display: block; font-weight: 400; color: #6B6B6B; font-family: inherit; }
+.mx .box.in { background: #F2F2F2; } .mx .box.out { background: #EAF1F8; border-color: #1F4E79; }
+.mx .ar { font-size: 1.6em; color: #6B6B6B; }
+.mx .col { display: flex; flex-direction: column; gap: 8px; }
+</style>
+```
+
+::: {.small-table}
+| Part | Topic | Notebook | Mode | Time |
+|---|---|---|---|---|
+| | Setup, and a first look: reviews with no label | lines 11–64 | together | 7 min |
+| I | **Rebuild the table**: last week's document-feature matrix | lines 55–80 | your turn | 8 min |
+| II | **Which reviews are alike?** TF-IDF, latent semantic analysis, cosine similarity | lines 82–249 | concept → run together → your turn | 34 min |
+| III | **What are the themes?** Structural topic models, and how many topics | lines 251–370 | concept → run together → your turn | 36 min |
+| | Wrap-up | | | 4 min |
+:::
+
+::: {.source-note}
+Last week we **predicted a label** (positive or negative) from the words. Today there is no label to predict. We look for **structure** in the same `r big(nrow(nhs_reviews))` GP reviews: which are alike, and what do they talk about? This is *unsupervised* learning, like the PCA and clustering of Labs 7 and 8, now on text.
+:::
+
+::: {.notes}
+Timing (90 minutes): 89 planned, 1 spare. Setup 3, opening slide 4; Part I 8 (your turn A 5 + answers 3); Part II 34 (proportions 3, no shared words 2, how LSA does it 3, LSA in code 3, a dimension is a scale 3, loadings table 2, your turn B 7 + answers 4, cosine 3, most similar pair 4); Part III 36 (a review is a mix of topics 4, fit and FREX 4, your turn C 6 + answers 3, prevalence 3, effects plot 4, MCQ 2, how many topics 3, your turn D 4 + answers 3); wrap-up 3, feedback 1. Checkpoints: your turn A starts by 0:07, Part II by 0:15, your turn B by 0:31, Part III by 0:49, your turn C by 0:57, how many topics by 1:15. If behind, skip in this order: the MCQ (2), the proportions slide (3: say its one sentence on the LSA slide), the how-many-topics concept slide (3: go straight to the plot), then cut your turns B and C by 2 minutes each. Do not cut the three picture slides of Part II (how LSA does it, a dimension is a scale, cosine): the exercises depend on them.
+
+- Open the Week 10 student workbook on Nuvolos and run the library chunk (lines 39–53) now. `quanteda.textmodels`, `stm` and `tidystm` are new: if any fails to load, say so now. `tidystm` is not on CRAN, it comes from GitHub (lines 30–35).
+- The notebook's title still says "Week 08 – Student Solutions". Ignore it.
+- Nothing today is slow here: the topic model takes about 5 seconds, `searchK` about 16. On Nuvolos the notebook warns it can take a few minutes: start `searchK` early in your turn D.
+- Stress the contrast with last week: no outcome, so no train/test split, no F1. "Is it any good?" is answered by reading the result.
+:::
+
+## Which reviews belong together?
+
+```{=html}
+<div class="tracker"><span class="on">No labels</span><span>I · Rebuild the table</span><span>II · Which are alike?</span><span>III · Themes</span><span>Wrap-up</span></div>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="56%"}
+```{r}
+#| echo: false
+#| results: asis
+cat(cafe_panel())
+```
+:::
+
+::: {.column width="44%"}
+::: {.ask style="font-size:0.75em"}
+Sort these six reviews into three piles. What is each pile about?
+:::
+
+::: {.fragment fragment-index=1}
+::: {.ask style="font-size:0.75em"}
+How did you decide?
+:::
+:::
+
+::: {.fragment fragment-index=2}
+::: {.card .compact}
+[You looked for words that keep company]{.ct}
+*coffee*, *waited*: easy. Same word, same pile.
+:::
+:::
+
+::: {.fragment fragment-index=3}
+::: {.card .compact .line}
+[But *staff* and *waiter*]{.ct}
+No word in common, same pile. Counting words alone would call these two reviews **unrelated**.
+:::
+:::
+
+::: {.fragment fragment-index=4}
+::: {.card .compact .dark}
+[And nobody gave us the piles]{.ct}
+No column says "coffee" or "service". The data must tell us.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 4 minutes. Four clicks; nothing on the slide gives the answer before the room has given it.
+
+- Six reviews, no labels. Ask the room to make three piles, and take answers for each pair. Nobody hesitates: coffee, service, waiting.
+- Click: the three themes appear. Everyone was right. Now ask how they knew. Let them name words.
+- Click: the words they named get a box: *coffee* twice, *waited* twice. Same word in both reviews of a pair, so the document-feature matrix from last week would put them together.
+- Click: but the middle pair. "The staff were friendly and kind", "Our waiter was polite and quick": not one word in common once the stopwords are gone (the deck checks this). A person puts them together at once. A table of word counts does not. Part II is about fixing that.
+- Click: and there were no labels. Last week `review_positive` was the answer we trained on. Today there is nothing to predict: no split, no F1. Part II asks which reviews are alike, Part III asks what themes run through all of them.
+:::
+
+## Your turn A: rebuild the table {.yourturn}
+
+```{=html}
+<div class="timer" data-minutes="5"></div>
+```
+
+:::: {.yt}
+
+::: {.tasks}
+[Part I · lines 55–80 · in pairs]{.lbl}
+
+1. **Lines 59–64:** run the chunk that reads the data. How many reviews are there?
+2. **Lines 68–78:** the chunk is empty. Write last week's pipe: the five comments are five functions.
+3. **Print `nhs_dfm`.** How many rows and how many columns? Does it match line 80?
+4. **Why** keep only words used at least 12 times?
+:::
+
+::: {.cheat}
+[Syntax you need]{.lbl}
+
+```r
+nhs_dfm <-
+  nhs_reviews |>
+  corpus(text_field = "review_text") |>
+  tokens(remove_punct = TRUE, ...) |>
+  ___(pattern = stopwords("en")) |>
+  ___() |>
+  ___(min_termfreq = ___)
+```
+
+::: {.hints}
+- The order of the comments is the order of the functions
+- Three `remove_` arguments in `tokens()`: punctuation, symbols, numbers
+- Stopwords are removed with a `tokens_` function, the count table is made with `dfm()`
+:::
+
+::: {.stuck}
+**Stuck?**
+
+- `could not find function`: run the library chunk (lines 39–53) first
+- Nothing printed: write `nhs_dfm` on its own line after the pipe
+:::
+:::
+
+::::
+
+::: {.notes}
+Your turn, 5 minutes. Click the timer (or press T). Retrieval practice: nothing here is new, and everything after it needs `nhs_dfm`.
+
+- Line 63 is `drop_na(review_positive)`: it drops nothing, no review is missing its label.
+- The empty chunk at 68–78 has the five steps as comments. Common slips: forgetting `text_field =` and getting a corpus of one-column nonsense; putting `tokens_remove()` after `dfm()` (it needs tokens).
+- 1,986 rows and 1,033 columns. The text at line 80 says "just over 7,500 features without a threshold".
+- Fast finishers: `topfeatures(nhs_dfm, 10)`; try `min_termfreq = 50` and see how the number of columns changes.
+:::
+
+## Answers A: the same table as last week {.solution}
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="55%"}
+```r
+nhs_dfm <-
+  nhs_reviews |>
+  corpus(text_field = "review_text") |>
+  tokens(remove_punct = TRUE,
+         remove_symbols = TRUE,
+         remove_numbers = TRUE) |>
+  tokens_remove(pattern = stopwords("en")) |>
+  dfm() |>
+  dfm_trim(min_termfreq = 12)
+```
+:::
+
+::: {.column width="45%"}
+```{=html}
+<div class="calc sm">
+  <div><span class="cl">Rows</span><span class="cx">`r big(nrow(nhs_dfm))` reviews</span></div>
+  <div><span class="cl">Columns</span><span class="cx">`r big(nfeat(nhs_dfm))` words <small>used 12 times or more</small></span></div>
+  <div class="hl"><span class="cl">Cells</span><span class="cx">`r pct(sparsity(nhs_dfm))` are 0</span></div>
+</div>
+```
+
+::: {.fragment}
+::: {.card .compact .line}
+[Why 12?]{.ct}
+A word used once cannot say anything about **other** reviews. Anything near 12 is fine.
+:::
+:::
+
+::: {.fragment}
+::: {.card .compact .dark}
+[Everything today starts here]{.ct}
+Two reviews are alike if their rows are alike. The rest of the lab asks how to measure that.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 3 minutes.
+
+- Read the code top to bottom once as a story: make a corpus, cut it into tokens, drop the clutter, drop the stopwords, count, trim.
+- Click: why 12. Last week's argument: a word used once identifies one review, nothing more.
+- Click: bridge. A row of this table is a review as a vector of `r big(nfeat(nhs_dfm))` numbers. "How alike are two reviews?" becomes "how alike are two rows?". The next slides show why that is harder than it looks.
+:::
+
+# Which reviews are alike? {.divider background-color="#8C0014"}
+
+::: {.kicker}
+Part II
+:::
+
+TF-IDF · latent semantic analysis · cosine similarity
+
+## Counts or proportions?
+
+```{=html}
+<div class="tracker"><span class="done">No labels</span><span class="done">I · Rebuild the table</span><span class="on">II · Which are alike?</span><span>III · Themes</span><span>Wrap-up</span></div>
+```
+
+```{=html}
+<p class="nbref"><b>Notebook</b> lines 82–96 <span>TF-IDF with <code>scheme_tf = "prop"</code>: given, ready to run</span><i>run together</i></p>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="48%"}
+```{=html}
+<p class="quote sm"><small>Short review, `r nt[[i_short]]` words</small>“`r esc(nhs_reviews$review_text[i_short])`”</p>
+<p class="quote sm"><small>Long review, `r nt[[i_long]]` words</small>“`r esc(str_trunc(nhs_reviews$review_text[i_long], 72))`”</p>
+```
+
+::: {.ask style="font-size:0.72em"}
+Both say "staff" once. Should the word count the same in both?
+:::
+
+::: {.fragment fragment-index=1}
+::: {.card .compact .line}
+[A share, not a count]{.ct}
+Each word as a share of its own review.
+:::
+:::
+
+::: {.fragment fragment-index=2}
+::: {.card .compact .dark}
+[Otherwise length leaks in]{.ct}
+With raw counts, a dimension just measures length.
+:::
+:::
+:::
+
+::: {.column width="52%"}
+::: {.r-stack}
+```{r}
+#| echo: false
+#| fig-width: 5.8
+#| fig-height: 3.6
+tf_step(1)
+```
+
+::: {.fragment fragment-index=1}
+```{r}
+#| echo: false
+#| fig-width: 5.8
+#| fig-height: 3.6
+tf_step(2)
+```
+:::
+
+::: {.fragment fragment-index=2}
+```{r}
+#| echo: false
+#| fig-width: 5.8
+#| fig-height: 3.6
+len_plot()
+```
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 3 minutes. Skip to one sentence if behind: "we use each word's share of its review, so long reviews do not look different just because they are long".
+
+- TF-IDF is last week's idea (Lecture 09): weight a word up when it is frequent in this review, down when it is in most reviews. One detail changes: `scheme_tf = "prop"`.
+- Ask: both reviews use "staff" once. By count, the same (first picture).
+- Click: as a share it is `r pct(tf_short)` of the short review and `r pct(tf_long, 1)` of the long one. A short review spends all its words on a few ideas, so each word weighs more.
+- Click: why it matters, on this data. Each dot is a review: how long it is, against its score on one of the dimensions we are about to compute. Left, with raw counts: an almost perfect line (correlation `r f2(len_r_counts)`). That dimension would measure how much people wrote, not what about. Right, with proportions: `r f2(len_r_prop)`. The sign of a dimension is arbitrary, so both are shown as positive.
+- Notebook line 94 makes the same point in words.
+:::
+
+## No shared words, same theme
+
+```{=html}
+<div class="tracker"><span class="done">No labels</span><span class="done">I · Rebuild the table</span><span class="on">II · Which are alike?</span><span>III · Themes</span><span>Wrap-up</span></div>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="58%"}
+```{=html}
+<p class="quote"><small>Review `r pa`</small>“`r esc(nhs_reviews$review_text[pa])`”</p>
+<p class="quote"><small>Review `r pb`</small>“`r esc(nhs_reviews$review_text[pb])`”</p>
+```
+
+::: {.ask style="font-size:0.75em"}
+Do they share a word? Are they about the same thing?
+:::
+:::
+
+::: {.column width="42%"}
+::: {.fragment fragment-index=1}
+```{=html}
+<div class="calc sm">
+  <div><span class="cl">Shared words</span><span class="cx">none <small>once stopwords are gone</small></span></div>
+  <div class="hl"><span class="cl">Similarity</span><span class="cx">`r f2(cos_tfidf)` <small>in the TF-IDF table</small></span></div>
+</div>
+```
+:::
+
+::: {.fragment fragment-index=2}
+::: {.card .compact .dark}
+[You see one theme. The table sees nothing.]{.ct}
+*staff* and *team* are different columns. We need something that knows they belong together.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 2 minutes. The café problem, on the real data.
+
+- Two real reviews. Ask for a show of hands: share a word? Same thing? Once the stopwords are gone there is no word in common (the deck checks that on the tokens before trimming too): review `r pa` says staff, care, fantastic, job; review `r pb` says team, committed, polite, recommend.
+- Click: in the TF-IDF table the two rows do not overlap anywhere, so their similarity is exactly zero. By that measure they are as different as two reviews can be.
+- Click: everyone in the room sees that both praise the people at the practice. The table cannot, because "staff" and "team" are two unrelated columns. The next slide shows how to teach it, on a table small enough to read.
+:::
+
+## How LSA does it: words that keep company
+
+```{=html}
+<div class="tracker"><span class="done">No labels</span><span class="done">I · Rebuild the table</span><span class="on">II · Which are alike?</span><span>III · Themes</span><span>Wrap-up</span></div>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="60%"}
+::: {.r-stack}
+```{r}
+#| echo: false
+#| fig-width: 6.4
+#| fig-height: 4.3
+toy_step(1)
+```
+
+::: {.fragment fragment-index=1}
+```{r}
+#| echo: false
+#| fig-width: 6.4
+#| fig-height: 4.3
+toy_step(2)
+```
+:::
+
+::: {.fragment fragment-index=2}
+```{r}
+#| echo: false
+#| fig-width: 6.4
+#| fig-height: 4.3
+toy_step(3)
+```
+:::
+
+:::
+:::
+
+::: {.column width="40%"}
+::: {.ask style="font-size:0.72em"}
+Reviews 1 and 2 share no word. How could a computer tell they are alike?
+:::
+
+::: {.fragment fragment-index=1}
+::: {.card .compact .line}
+[Look at the company]{.ct}
+*staff* and *team* never meet. But both turn up with *friendly* and *helpful*.
+:::
+:::
+
+::: {.fragment fragment-index=2}
+```{=html}
+<div class="calc sm">
+  <div><span class="cl">8 words</span><span class="cx">similarity `r f2(toy_cos_before)`</span></div>
+  <div class="hl"><span class="cl">2 dimensions</span><span class="cx">similarity `r f2(toy_cos_after)`</span></div>
+</div>
+```
+
+::: {.card .compact .dark}
+[One family, one direction]{.ct}
+Reviews 1 and 2 lie on the same line from 0. The phone reviews lie on another.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 3 minutes. Eight made-up two- or three-word reviews; the numbers on the last picture are a real LSA of this table.
+
+- The table: one row per review, one column per word, a 1 where the word is used. Reviews 1 and 2 (in the box) are "staff friendly" and "team helpful": no column where both have a 1. Ask how a computer could know they are alike.
+- Click: colour by what turns up together. "staff" is never in a review with "team", but "staff" is found with "friendly" and "helpful", and so is "team". The four blue words keep each other's company; the four red ones (phone, call, wait, hold) keep theirs. Nobody told the method about these families: they are in the pattern of the table.
+- Click: latent semantic analysis replaces the eight word columns by two new ones, built so that words from the same family push in the same direction. Each review is now a point with two numbers. All four blue reviews lie on one line from 0, all four red ones on another. Reviews 1 and 2 are in the same direction: similarity `r f2(toy_cos_after)`, up from `r f2(toy_cos_before)`.
+- "Latent" means hidden: the families are not columns in the data, they are found. On the real data there are 1,033 words and we ask for 10 such directions.
+:::
+
+## Latent semantic analysis, in code
+
+```{=html}
+<div class="tracker"><span class="done">No labels</span><span class="done">I · Rebuild the table</span><span class="on">II · Which are alike?</span><span>III · Themes</span><span>Wrap-up</span></div>
+```
+
+```{=html}
+<p class="nbref"><b>Notebook</b> lines 98–108 <span>"nd = 10": given, ready to run</span><i>run together</i></p>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="48%"}
+::: {.anatomy .one}
+```{=html}
+<p class="anat-code" style="font-size:0.6em">nhs_lsa <-
+  <span class="tok">textmodel_lsa(</span><span class="tok">nhs_tfidf</span>, <span class="tok">nd = 10</span>)</p>
+```
+
+1. **Latent semantic analysis**: a singular value decomposition, like PCA.
+2. **Of this table**: the TF-IDF weights.
+3. **Keep 10 dimensions.** Anything from 10 to 50 is reasonable.
+:::
+
+::: {.fragment fragment-index=3}
+::: {.card .compact .line}
+[Like PCA, but not centred]{.ct}
+PCA subtracts each column's mean first. That would turn the many zeros into non-zeros. LSA works on the table as it is.
+:::
+:::
+:::
+
+::: {.column width="52%"}
+```{=html}
+<div class="mx">
+  <div class="box in">TF-IDF table<small>`r big(nrow(nhs_tfidf))` × `r big(nfeat(nhs_tfidf))`</small><small>reviews × words</small></div>
+  <div class="ar fragment" data-fragment-index="1">→</div>
+  <div class="col fragment" data-fragment-index="1">
+    <div class="box out">`r "$docs"`<small>`r big(nrow(nhs_lsa$docs))` × `r ncol(nhs_lsa$docs)`</small><small>a score per review</small></div>
+    <div class="box out">`r "$features"`<small>`r big(nrow(nhs_lsa$features))` × `r ncol(nhs_lsa$features)`</small><small>a loading per word</small></div>
+  </div>
+</div>
+```
+
+::: {.fragment fragment-index=2}
+```{=html}
+<div class="calc sm">
+  <div><span class="cl">The real pair</span><span class="cx">similarity `r f2(cos_tfidf)` <small>in the word table</small></span></div>
+  <div class="hl"><span class="cl">After LSA</span><span class="cx">similarity `r f2(cos_lsa)`</span></div>
+</div>
+```
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 3 minutes. Run lines 106–108 together; it takes a moment.
+
+- Left: one line of code. `textmodel_lsa()` comes from `quanteda.textmodels`. `nd` is how many dimensions to keep: 2 in the toy, 10 here.
+- Click: the table is `r big(nrow(nhs_tfidf))` by `r big(nfeat(nhs_tfidf))`. LSA hands back two smaller tables: `$docs` is the last picture of the toy (a position for every review, now with 10 numbers), `$features` says how much each word pushes along each dimension: its loading.
+- Click: the two real reviews from before, "staff, care, fantastic" and "team, committed, polite". Similarity `r f2(cos_tfidf)` in the word table, `r f2(cos_lsa)` after LSA.
+- Click: Lecture 07 introduced PCA; this is the same machinery (a singular value decomposition) with one difference, in the card and in the notebook at line 100.
+- There is no rule for `nd`. Too few and different themes get mashed together; too many and the dimensions pick up noise. Line 104: with about 1,000 words, 10 to 50 is fine.
+:::
+
+## A dimension is a scale
+
+```{=html}
+<div class="tracker"><span class="done">No labels</span><span class="done">I · Rebuild the table</span><span class="on">II · Which are alike?</span><span>III · Themes</span><span>Wrap-up</span></div>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="58%"}
+::: {.r-stack}
+```{r}
+#| echo: false
+#| fig-width: 6.2
+#| fig-height: 4.2
+dim_step(1)
+```
+
+::: {.fragment fragment-index=1}
+```{r}
+#| echo: false
+#| fig-width: 6.2
+#| fig-height: 4.2
+dim_step(2)
+```
+:::
+
+::: {.fragment fragment-index=2}
+```{r}
+#| echo: false
+#| fig-width: 6.2
+#| fig-height: 4.2
+dim_step(3)
+```
+:::
+
+:::
+:::
+
+::: {.column width="42%"}
+::: {.ask style="font-size:0.72em"}
+What do the words on the right have in common? And on the left?
+:::
+
+::: {.fragment fragment-index=1}
+```{=html}
+<p class="quote sm"><small>Score `r formatC(d2[i_d2_top], format = "f", digits = 2, flag = "+")`: the highest of the short reviews</small>“`r esc(nhs_reviews$review_text[i_d2_top])`”</p>
+```
+:::
+
+::: {.fragment fragment-index=2}
+```{=html}
+<p class="quote sm"><small>Score `r formatC(d2[i_d2_bot], format = "f", digits = 2, flag = "+")`: the lowest</small>“`r esc(nhs_reviews$review_text[i_d2_bot])`”</p>
+```
+
+::: {.card .compact .dark}
+[Words have loadings, reviews have scores]{.ct}
+A review's score comes from the words it uses. Which end is "plus" is arbitrary.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 3 minutes. What one of the ten dimensions looks like, before the table of all of them.
+
+- Each word has a loading on dimension 2: a place on this line. Shown are the seven words furthest to each side. Ask what each side has in common. Right: call, get, appointment, told, phone: reaching the practice. Left: jab, flu, vaccination, organised, efficient: vaccination clinics.
+- Click: a real review, and the words from the picture that it uses, in boxes: get, appointment, phone. All on the right. Its score is the highest among the short reviews.
+- Click: another real review: flu, jab, friendly. All on the left. Its score is the lowest.
+- So a dimension is a contrast between two kinds of vocabulary, and a review's score says which kind it uses. A review that uses neither, or both, lands near 0.
+- The sign is arbitrary: multiply everything by −1 and nothing changes. So "top" and "bottom", not "positive" and "negative". Someone's table can be the mirror image of this one.
+:::
+
+## Reading a dimension
+
+```{=html}
+<div class="tracker"><span class="done">No labels</span><span class="done">I · Rebuild the table</span><span class="on">II · Which are alike?</span><span>III · Themes</span><span>Wrap-up</span></div>
+```
+
+```{=html}
+<p class="nbref"><b>Notebook</b> lines 110–129 <span>the seven words with the highest and the seven with the lowest loading on each dimension</span><i>run together</i></p>
+```
+
+```{r}
+#| echo: false
+#| results: asis
+cat(lsa_table(1:5, hi = 2))
+```
+
+::: {.source-note}
+The highlighted column is the scale from the last slide: its **top** seven words and its **bottom** seven. The other four dimensions are four more scales.
+:::
+
+::: {.notes}
+Timing: 2 minutes. Run lines 113–129 and look at the table. Do not interpret it yet: that is your turn B.
+
+- Each column is one scale. The highlighted one is the picture we just looked at, written as two lists.
+- Tell them what to look for in the exercise: what do the top words have in common, what do the bottom words have in common, and what name describes the *contrast*.
+:::
+
+## Your turn B: name the dimensions {.yourturn}
+
+```{=html}
+<div class="timer" data-minutes="7"></div>
+```
+
+:::: {.yt}
+
+::: {.tasks}
+[Part II · lines 110–167 · in pairs]{.lbl}
+
+1. **Lines 113–129:** run the loadings table.
+2. **Line 131:** look at dimensions 2 and 3. What do the top words share, what do the bottom words share? Give each end a short name.
+3. **Lines 139–167:** run the scatter plot. Hover over points at the far top and far bottom of dimension 2: do the reviews match your names?
+4. **Which reviews sit near (0, 0)?** What are they about?
+5. **Why** can't we call the top end "the positive end"?
+:::
+
+::: {.cheat}
+[Syntax you need]{.lbl}
+
+```r
+# words of dimension 2, sorted
+sort(nhs_lsa$features[, 2], decreasing = TRUE)
+
+# score of each review on dimension 2
+nhs_lsa$docs[, 2]
+
+ggplotly(p, tooltip = "text")   # hover!
+```
+
+::: {.hints}
+- `$features`: one row per word. `$docs`: one row per review
+- Think of a name for the **contrast**: "A versus B"
+- The plot is interactive: point at a dot to read its review
+- Reviews near the middle use none of the extreme words
+:::
+
+::: {.stuck}
+**Stuck?**
+
+- `could not find function "ggplotly"`: load `plotly` (library chunk)
+- A table of `NA`: rerun `nhs_lsa` (line 107) first
+:::
+:::
+
+::::
+
+::: {.notes}
+Your turn, 7 minutes (5 if behind). Click the timer (or press T). This answers the questions at lines 131 and 137.
+
+- Task 2 is the interpretive heart of LSA. Encourage "A versus B" names. Dimension 1 is the hardest: its bottom words (realise, web, oh, forced, somewhere, green, letters) are odd one-offs, not a theme.
+- Task 3: the interactive plot is the best way to check a name against reviews. The notebook's tip at line 137 says the same.
+- Task 4: reviews near the origin are not extreme on either of the first two dimensions: they are ordinary, or about something the other dimensions carry.
+- Task 5: sign is arbitrary. If someone gets the mirror image of the table, that is not a mistake.
+- Fast finishers: look at dimensions 6 to 10 (change `1:5` in line 113 to `6:10`). Do they still make sense?
+:::
+
+## Answers B: what the dimensions say {.solution}
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="48%"}
+```{=html}
+<div class="calc sm">
+  <div><span class="cl">Dim 1</span><span class="cx">praise for the staff and the practice <small>against odd one-off words (web, letters)</small></span></div>
+  <div class="fragment"><span class="cl">Dim 2</span><span class="cx">phoning to get an appointment <small>against flu and Covid jabs that went well</small></span></div>
+  <div class="fragment"><span class="cl">Dim 3</span><span class="cx">the logistics of a jab (waiting, phoning) <small>against thanks to the staff</small></span></div>
+</div>
+```
+
+::: {.fragment}
+::: {.card .compact .dark}
+[A scale, not a pile]{.ct}
+A review is not "in" dimension 2. It sits somewhere between the two ends. Most reviews are near the middle.
+:::
+:::
+:::
+
+::: {.column width="52%"}
+```{r}
+#| echo: false
+#| fig-width: 6
+#| fig-height: 4.3
+scores_plot(label = TRUE)
+```
+:::
+
+::::
+
+::: {.notes}
+Timing: 4 minutes.
+
+- Dimension 1 contrasts praise for staff and the practice with a handful of odd reviews: that end is not a theme, it is a few unusual reviews. Dimension 2 contrasts the telephone and booking with vaccination clinics. Dimension 3 is mostly the jab visit itself: what it took (waiting, phoning) against thanks to the staff.
+- The plot: each dot is a review, dimension 1 across, dimension 2 up. Click: the two labelled dots are the short reviews at the very ends of dimension 2. Top (red): "trying to get an appointment for two weeks by phone". Bottom (blue): a flu jab that was well organised. They match the words on the table.
+- The cloud is dense in the middle. Most reviews mix themes, so they sit between the poles.
+- Weakness to say out loud: the dimensions are not guaranteed to be themes. They are directions of most variation, and they have to be named by a person who reads the words and the reviews. That is also why the notebook asks for the labels to be called "provisional".
+:::
+
+## Cosine similarity: the angle, not the distance
+
+```{=html}
+<div class="tracker"><span class="done">No labels</span><span class="done">I · Rebuild the table</span><span class="on">II · Which are alike?</span><span>III · Themes</span><span>Wrap-up</span></div>
+```
+
+```{=html}
+<p class="nbref"><b>Notebook</b> lines 169–180 <span><code>textstat_simil(…, method = "cosine")</code>: given, ready to run</span><i>run together</i></p>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="62%"}
+::: {.r-stack}
+```{r}
+#| echo: false
+#| fig-width: 6.8
+#| fig-height: 3.9
+cos_step(1)
+```
+
+::: {.fragment fragment-index=1}
+```{r}
+#| echo: false
+#| fig-width: 6.8
+#| fig-height: 3.9
+cos_step(2)
+```
+:::
+
+::: {.fragment fragment-index=2}
+```{r}
+#| echo: false
+#| fig-width: 6.8
+#| fig-height: 3.9
+cos_step(3)
+```
+:::
+
+::: {.fragment fragment-index=3}
+```{r}
+#| echo: false
+#| fig-width: 6.8
+#| fig-height: 3.9
+cos_step(4)
+```
+:::
+
+:::
+:::
+
+::: {.column width="38%"}
+::: {.ask style="font-size:0.72em"}
+Which review is more like A: B or C?
+:::
+
+```{=html}
+<div class="calc sm">
+  <div class="fragment" data-fragment-index="2"><span class="cl">Distance</span><span class="cx">says C <small>B is far only because it is long</small></span></div>
+  <div class="fragment hl" data-fragment-index="3"><span class="cl">Cosine</span><span class="cx">says B <small>same direction: same mix of words</small></span></div>
+</div>
+```
+
+::: {.fragment fragment-index=3}
+::: {.card .compact .dark}
+[Length drops out]{.ct}
+The angle only asks **what** a review talks about, not how much. 1 = same direction, 0 = unrelated, −1 = opposite.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 3 minutes. Three made-up reviews; two dimensions here, 10 in the notebook.
+
+- Count two kinds of word in each review. A: 4 words about staff, 1 about waiting. B is a long review: 8 and 4. C: 1 and 4. Each review is a dot. Ask the question now: is B or C more like A? Most say B: both are mostly about staff.
+- Click: draw each review as an arrow from 0. The length of an arrow is how much was written; its direction is what the review is about.
+- Click: measure by the distance between the tips. C is nearer to A (`r f2(dist_ac)`) than B is (`r f2(dist_ab)`). Distance gives the wrong answer, and only because B is long.
+- Click: measure the angle instead. A and B are `r deg(1, 2)` degrees apart: cosine `r f2(cos_ab)`. A and C are `r deg(1, 3)` degrees apart: `r f2(cos_ac)`. The cosine of the angle is 1 when two arrows point the same way and falls as they open up.
+- In the notebook `textstat_simil()` computes this for every pair of reviews, on their 10 LSA scores: `r big(n_pairs)` pairs. `as.matrix()` turns the result into a table with one row and one column per review.
+:::
+
+## The most similar pair
+
+```{=html}
+<div class="tracker"><span class="done">No labels</span><span class="done">I · Rebuild the table</span><span class="on">II · Which are alike?</span><span>III · Themes</span><span>Wrap-up</span></div>
+```
+
+```{=html}
+<p class="nbref"><b>Notebook</b> lines 182–249 <span>the distribution of similarities, the closest pair, and the question at line 247</span><i>run together</i></p>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="40%"}
+```{r}
+#| echo: false
+#| fig-width: 4.6
+#| fig-height: 3.2
+sim_plot()
+```
+
+```{=html}
+<div class="calc sm">
+  <div><span class="cl">Pairs</span><span class="cx">`r big(n_pairs)`</span></div>
+  <div><span class="cl">Typical</span><span class="cx">median `r f2(sim_q[[1]])` <small>1 pair in 100 is above `r f2(sim_q[[2]])`</small></span></div>
+</div>
+```
+:::
+
+::: {.column width="60%"}
+```{=html}
+<p class="quote sm"><small>Review `r best[1]`, similarity `r round(best_sim, 3)`</small>“`r esc(nhs_reviews$review_text[best[1]])`”</p>
+<p class="quote sm"><small>Review `r best[2]`</small>“`r esc(nhs_reviews$review_text[best[2]])`”</p>
+```
+
+::: {.ask style="font-size:0.72em"}
+The most similar pair of all `r big(n_pairs)`. Do they look similar to you?
+:::
+
+::: {.fragment}
+::: {.card .compact .dark}
+[Same theme, not the same experience]{.ct}
+Both: a phone call with a GP, a face-to-face appointment, praise. In 10 dimensions that is almost everything. And it is the **highest** of `r big(n_pairs)` scores.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 4 minutes. Run lines 186–245, give the room a minute with their neighbour for the question at line 247, then click.
+
+- Left: the density of all `r big(n_pairs)` similarities. The median is `r f2(sim_q[[1]])`: most pairs are mildly alike or unrelated, a few are very alike. The red line is the pair on the right.
+- Right: the notebook's function finds the highest cosine and prints the two reviews. Most people say: yes, similar. Both are positive accounts of getting through to a GP, a face-to-face appointment, and praise.
+- Click: the caution. The score `r round(best_sim, 3)` looks like "near-identical", but the reviews are not: one has an online referral form, the other tests and a two-week wait. LSA compares positions in only 10 dimensions, built from words that survived trimming. Both reviews use the vocabulary that defines one dimension (telephone, GP, face to face, appointment). It is also the maximum over about two million pairs, so it is the most extreme score, not a typical one.
+- So: cosine similarity in LSA space says "same theme", not "same story". That is exactly what we wanted in the café, and not more.
+- Point forward: LSA gives each review 10 scores on scales. Part III gives each review a **mix of themes** that adds to 100%, which is easier to read.
+:::
+
+# What are the themes? {.divider background-color="#8C0014"}
+
+::: {.kicker}
+Part III
+:::
+
+Structural topic models · and how many topics
+
+## A review is a mix of topics
+
+```{=html}
+<div class="tracker"><span class="done">No labels</span><span class="done">I · Rebuild the table</span><span class="done">II · Which are alike?</span><span class="on">III · Themes</span><span>Wrap-up</span></div>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="44%"}
+```{=html}
+<p class="quote" style="line-height:1.75"><small>A real review (a negative one)</small>“`r review_coloured(1)`”</p>
+```
+
+::: {.ask style="font-size:0.72em"}
+What is this review about? One theme, or more?
+:::
+
+::: {.fragment fragment-index=3}
+::: {.card .compact .dark}
+[What a topic model gives you]{.ct}
+**Topics**: lists of words with weights. And for each review a **mix** that adds up to 100%.
+:::
+:::
+:::
+
+::: {.column width="56%"}
+::: {.r-stack}
+```{r}
+#| echo: false
+#| fig-width: 6
+#| fig-height: 3.9
+ggplot() + theme_void()
+```
+
+::: {.fragment fragment-index=2}
+```{r}
+#| echo: false
+#| fig-width: 6
+#| fig-height: 3.9
+lists_plot()
+```
+:::
+
+::: {.fragment fragment-index=3}
+```{r}
+#| echo: false
+#| fig-width: 6
+#| fig-height: 3.9
+mix_plot()
+```
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 4 minutes. Not code yet: what a topic model gives you, on one real review.
+
+- Ask what the review is about. People say: appointments, and also prescriptions and the online system.
+- Click: every word is coloured by the topic the fitted model thinks it most likely came from. Blue: weeks, get, impossible, appointment. Brown: repeat, prescription, respond, patients, complaints. Grey words are stopwords or were trimmed, so the model never saw them. The room's two themes are two colours.
+- Click: where the colours come from. A topic is a list of words, each with a weight. Here are two of the ten: the blue one is led by get, book, available, appointments; the brown one by repeat, website, prescriptions. A word is blue if the blue list explains it better.
+- Click: add up the colours and you get the review's mix: `r pct(theta_ex[4])` the blue topic, `r pct(theta_ex[2])` the brown one, a few percent for the other eight. (It is not a plain count of coloured words: the model also weighs how sure it is of each.)
+- The names "booking appointments" and "prescriptions and the website" on this chart are ours. The model only numbers the topics. Naming them is your turn C.
+- Compare LSA: scales with two ends and signs. Here: shares that are never negative and add to 100% (notebook line 261). That is why topic models are the usual tool in the social sciences.
+:::
+
+## Fitting a topic model, and FREX
+
+```{=html}
+<div class="tracker"><span class="done">No labels</span><span class="done">I · Rebuild the table</span><span class="done">II · Which are alike?</span><span class="on">III · Themes</span><span>Wrap-up</span></div>
+```
+
+```{=html}
+<p class="nbref"><b>Notebook</b> lines 251–273 <span>fit with 10 topics, then list the top words of each</span><i>run together</i></p>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="44%"}
+::: {.anatomy .one}
+```{=html}
+<p class="anat-code" style="font-size:0.56em">nhs_tm <- <span class="tok">stm(nhs_dfm,</span> <span class="tok">K = 10</span>)
+
+<span class="tok">labelTopics(nhs_tm)</span><span class="tok">$frex</span> |&gt; t()</p>
+```
+
+1. **Fit a topic model** to the count table.
+2. **With 10 topics.** You choose *K*.
+3. **List the top words** of each topic …
+4. … **ranked by FREX.**
+:::
+
+::: {.fragment fragment-index=3}
+::: {.card .compact .dark}
+[FREX: frequent **and** exclusive]{.ct}
+A good label is common in its topic and rare in the others.
+:::
+:::
+:::
+
+::: {.column width="56%"}
+::: {.ask style="font-size:0.72em"}
+Two topics, by their most frequent words. Can you tell them apart?
+:::
+
+::: {.r-stack}
+::: {.fragment .fade-out fragment-index=2}
+```{r}
+#| echo: false
+#| results: asis
+cat(word_lists(prob8, "The 8 most probable words of two topics", frag = 1))
+```
+:::
+
+::: {.fragment .fade-in-then-out fragment-index=2}
+```{r}
+#| echo: false
+#| fig-width: 6
+#| fig-height: 2.5
+excl_plot()
+```
+:::
+
+::: {.fragment fragment-index=3}
+```{r}
+#| echo: false
+#| results: asis
+cat(word_lists(frex, "The same two topics, ranked by FREX"))
+```
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 4 minutes. Run lines 263–273. The model prints a lot of progress text and can take a few minutes on Nuvolos (about 5 seconds on a laptop). No seed is needed: everyone gets the same ten topics.
+
+- `stm()` takes the document-feature matrix directly (counts, not TF-IDF). `K = 10` is ours to choose; the last section is about that.
+- Right: the eight words with the highest weight in topics 4 and 8. Ask what each is about and whether they differ. Hard: both are about the phone and appointments.
+- Click: the words in boxes are in **both** lists (`r paste(shared48, collapse = ", ")`). The most frequent words of a topic are often frequent everywhere.
+- Click: where each word's use sits. "phone" is split between several topics, so it cannot name one. "told" is `r pct(max(excl[, "told"]))` in topic 8. That is exclusivity.
+- Click: rank by FREX, which wants both: frequent in the topic and exclusive to it (notebook line 257: the harmonic mean of the two ranks). Now topic 4 reads "get, book, available, impossible": booking. Topic 8 reads "told, message, hold, waited": being kept on the phone. No word is in both.
+- `labelTopics()` returns several rankings; `$frex` picks this one and `t()` turns the table so that each topic is a column.
+:::
+
+## Your turn C: name the topics {.yourturn}
+
+```{=html}
+<div class="timer" data-minutes="6"></div>
+```
+
+:::: {.yt}
+
+::: {.tasks}
+[Part III · lines 263–279 · in pairs]{.lbl}
+
+1. **Line 264:** fit the model. This may take a few minutes on Nuvolos: carry on reading while it runs.
+2. **Line 272:** list the top words. Each column is a topic.
+3. **Name each topic** in 2 to 4 words. Start with the topic you are surest about.
+4. **Which topic is hardest to name?** Why?
+5. **Compare** with your neighbour: do you agree on two topics?
+:::
+
+::: {.cheat}
+[Syntax you need]{.lbl}
+
+```r
+nhs_tm <- stm(nhs_dfm, K = 10)
+labelTopics(nhs_tm)$frex |> t()
+
+# fast finishers: typical reviews of topic 4
+findThoughts(nhs_tm,
+             texts = nhs_reviews$review_text,
+             topics = 4, n = 2)
+```
+
+::: {.hints}
+- Read **down** a column, not across
+- The first two or three words usually decide the name
+- Words that fit no theme are a sign the topic is a mix
+- Name the **subject** ("blood tests"), not a mood
+:::
+
+::: {.stuck}
+**Stuck?**
+
+- `could not find function "stm"`: run the library chunk first
+- Ten columns on screen look wrapped: widen the window, or scroll right
+:::
+:::
+
+::::
+
+::: {.notes}
+Your turn, 6 minutes. Click the timer (or press T). This is the classroom discussion at line 275 done in pairs first.
+
+- Start `stm()` first: on Nuvolos it can take a few minutes, and the students who wait for it finish late.
+- Circulate with: "what is the one word you would not want to lose from this topic?" and "which two topics are most alike?" (the answer slide has two jab topics).
+- Topics 7 and 10 are the hardest: they are thin or mixed. Good: that is the honest thing to say about a topic model, not every topic is a theme.
+- Fast finishers: `findThoughts()` prints the reviews that are most typical of a topic. Read two for topic 4 and check the name.
+:::
+
+## Answers C: ten topics, and our names {.solution}
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="67%"}
+```{r}
+#| echo: false
+#| results: asis
+cat(topic_table())
+```
+:::
+
+::: {.column width="33%"}
+::: {.fragment fragment-index=2}
+::: {.card .compact}
+[Easy: a subject]{.ct}
+Blood tests (5), jabs (6), booking (4), phoning (8), prescriptions and the website (2).
+:::
+:::
+
+::: {.fragment fragment-index=3}
+::: {.card .compact .line}
+[Hard: a style, not a subject]{.ct}
+7 and 10 are about **how** people write ("lovely", "I've", "team"), not what they write about.
+:::
+:::
+
+::: {.fragment fragment-index=4}
+::: {.card .compact .dark}
+[Your names are fine too]{.ct}
+There is no right name. A good name is one a colleague could use to find the reviews.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 3 minutes. The words are what the model produced; the column on the right is ours and appears on the first click, then three cards.
+
+- Ask for names first, one topic at a time for the easy ones, then click to show ours. Topic 6 (jab, flu, clinic, organised, efficient, covid, vaccination) and topic 9 (process, vaccine, ease, well, felt, safe, done) are both about vaccines, with different emphasis: the first is the clinic, the second how it felt.
+- Click: the names. Click: the easy ones are subjects.
+- Click: topics 3, 7 and 10 are about how things are written or people (praise, family, "lovely, advice, nice, fantastic"). Fine as long as we say so.
+- Click: this is interpretive work. The notebook solutions use similar names.
+- The mismatch worth naming: topics 4 and 8 are both about the telephone and appointments. They split "can't book" from "can't get through". In the next slides they turn out to be the two negative topics.
+:::
+
+## Topics that depend on a column
+
+```{=html}
+<div class="tracker"><span class="done">No labels</span><span class="done">I · Rebuild the table</span><span class="done">II · Which are alike?</span><span class="on">III · Themes</span><span>Wrap-up</span></div>
+```
+
+```{=html}
+<p class="nbref"><b>Notebook</b> lines 281–293 <span><code>prevalence = ~ positive</code> and <code>estimateEffect()</code>: given, ready to run</span><i>run together</i></p>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="56%"}
+::: {.anatomy}
+```{=html}
+<p class="anat-code" style="font-size:0.5em">positive <- <span class="tok">docvars(nhs_dfm)$review_positive</span>
+nhs_tm_prev <-
+  stm(nhs_dfm, K = 10, <span class="tok">prevalence = ~ positive</span>)
+
+effects <-
+  <span class="tok">estimateEffect(</span><span class="tok">1:10 ~ positive</span>, <span class="tok">nhs_tm_prev</span><span class="tok">)</span></p>
+```
+
+1. **The label of each review**, from the data.
+2. **Let the topic shares depend on it**: a positive review may have a different mix.
+3. **Estimate the effect** …
+4. … **on all ten topics** …
+5. … **in this model.**
+:::
+:::
+
+::: {.column width="44%"}
+::: {.ask style="font-size:0.72em"}
+Last week the label was the **outcome**. What is it here?
+:::
+
+::: {.fragment}
+::: {.card .compact .line}
+[A predictor of the mix]{.ct}
+Same topics, but the model may give them different shares in positive and negative reviews. No labels are predicted.
+:::
+:::
+
+::: {.fragment}
+::: {.card .compact .dark}
+[The estimate: a difference]{.ct}
+For each topic: the average share in positive reviews **minus** the average in negative ones, with a confidence interval.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 3 minutes. Run lines 284–293. The summary printed at line 292 is long; skip it and go to the plot.
+
+- This is the "structural" in structural topic models: the model keeps ten topics, but a column of the data can shift how much of each topic a review has. Here the column is the one we predicted last week.
+- Ask: last week `review_positive` was what we wanted to predict. Here it is on the other side: a predictor. The topics are found without it (the topic words in `nhs_tm_prev` are almost identical to `nhs_tm`) and the model then asks how much each topic is used in each group.
+- `estimateEffect()` runs a regression for each topic and takes the uncertainty of the topic model into account by simulating. Its numbers change slightly between runs, so quoted values here are rounded.
+- Click: the sign. A positive estimate means the topic has a larger share in positive reviews.
+:::
+
+## Which topics are more common in negative reviews?
+
+```{=html}
+<div class="tracker"><span class="done">No labels</span><span class="done">I · Rebuild the table</span><span class="done">II · Which are alike?</span><span class="on">III · Themes</span><span>Wrap-up</span></div>
+```
+
+```{=html}
+<p class="nbref"><b>Notebook</b> lines 295–325 <span>the plot of effects, and the discussion at line 321</span><i>run together</i></p>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="62%"}
+::: {.r-stack}
+::: {.fragment .fade-out fragment-index=1}
+```{r}
+#| echo: false
+#| results: asis
+pill <- function(x) paste0('<span style="display:inline-block;border:1.5px solid #C4C4C4;border-radius:6px;padding:0 8px;margin:3px;background:#FAFAFA">', esc(x), "</span>")
+cat('<div class="bw" style="min-height:330px"><p class="bw-title">Our ten topics. Which take up more of a negative review? Which more of a positive one?</p>',
+    '<div style="font-size:0.56em;line-height:1.9">', paste(map_chr(topic_lab, pill), collapse = ""), "</div></div>")
+```
+:::
+
+::: {.fragment fragment-index=1}
+```{r}
+#| echo: false
+#| fig-width: 6.6
+#| fig-height: 4.4
+dumb_step(1)
+```
+:::
+
+::: {.fragment fragment-index=2}
+```{r}
+#| echo: false
+#| fig-width: 6.6
+#| fig-height: 4.4
+dumb_step(2)
+```
+:::
+
+::: {.fragment fragment-index=3}
+```{r}
+#| echo: false
+#| fig-width: 6.6
+#| fig-height: 4.4
+eff_plot()
+```
+:::
+:::
+:::
+
+::: {.column width="38%"}
+::: {.fragment fragment-index=1}
+::: {.card .compact .line}
+[Negative: getting through]{.ct}
+Phoning and booking are over half of an average negative review.
+:::
+:::
+
+::: {.fragment fragment-index=2}
+::: {.card .compact}
+[Positive: people and jabs]{.ct}
+Praise for the staff leads. The grey line is the gap.
+:::
+:::
+
+::: {.fragment fragment-index=3}
+::: {.card .compact .dark}
+[The estimate is that gap]{.ct}
+Positive minus negative, with a 95% interval. Left of 0: more in negative reviews.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 4 minutes. Question first: ask the room to call the direction for each of the ten topics before clicking. Give them a minute.
+
+- Click: take only the negative reviews and average each topic's share. Phoning the practice is `r pct(grp_means$Negative[8])` of an average negative review, booking appointments `r pct(grp_means$Negative[4])`.
+- Click: add the positive reviews (blue). Praise for the staff is `r pct(grp_means$Positive[3])` of an average positive review and `r pct(grp_means$Negative[3])` of a negative one. The grey line between the two dots is the gap for each topic. Family and the team (7) has almost none.
+- Click: the notebook's plot is that gap, positive minus negative, for each topic, in the same order. `estimateEffect()` adds what the dots cannot show: a confidence interval, which also carries the uncertainty of the topic model itself. That is why its numbers are slightly smaller than the raw gaps (phoning: `r f2(est(8))` against `r f2(raw_diff[8])`). The notebook draws one panel per topic, labelled with the topic's words.
+- This agrees with last week's keyness plot: complaints are about access, praise is about people. A different method, the same finding.
+- Notebook line 323: "Do these coefficient estimates make sense?" Yes.
+- Caution: description, not causation. The topics and the label are written by the same patient.
+:::
+
+## Class discussion: read one coefficient
+
+```{=html}
+<div class="tracker"><span class="done">No labels</span><span class="done">I · Rebuild the table</span><span class="done">II · Which are alike?</span><span class="on">III · Themes</span><span>Wrap-up</span></div>
+```
+
+```{=html}
+<p class="nbref"><b>Notebook</b> lines 321–325 <span>"Do these coefficient estimates make sense?"</span><i>30 seconds with your neighbour</i></p>
+```
+
+::: {.ask style="font-size:0.78em"}
+Topic 8 (*`r paste(frex_prev[8, 1:4], collapse = ", ")`*) has an estimate of `r f2(est(8))`. What does that mean?
+:::
+
+```{=html}
+<div class="mcq">
+  <div class="opt"><b>A</b>The word "told" is used 22% less often in positive reviews</div>
+  <div class="opt right"><b>B</b>On average, positive reviews give topic 8 about 22 percentage points less of their words than negative reviews do</div>
+  <div class="opt"><b>C</b>22% of positive reviews are about topic 8</div>
+  <div class="opt"><b>D</b>Writing a positive review makes people stop talking about the phone</div>
+  <div class="fragment why"><b>B.</b> The estimate is a difference between two average <b>shares</b>. It is about the topic's share of a review's words, not about one word (A), not about the share of reviews (C), and it describes a difference between groups, not what causes it (D). Check on the data: the raw group means differ by `r f2(abs(raw_diff[8]))`.</div>
+</div>
+```
+
+::: {.notes}
+Timing: 2 minutes (first thing to skip if behind). Give them 30 seconds, then reveal. The answer is B.
+
+- A confuses a topic with one word: the topic is a whole list.
+- C reads the estimate as a share of reviews. A review is a mix, so every review has some share of topic 8.
+- D: description only.
+- If you have time: `colMeans(nhs_tm_prev$theta[positive == "Positive", ])` minus the same for "Negative" gives the raw differences. They match the estimates to within a few hundredths. The regression adds uncertainty, nothing else.
+:::
+
+## How many topics?
+
+```{=html}
+<div class="tracker"><span class="done">No labels</span><span class="done">I · Rebuild the table</span><span class="done">II · Which are alike?</span><span class="on">III · Themes</span><span>Wrap-up</span></div>
+```
+
+```{=html}
+<p class="nbref"><b>Notebook</b> lines 327–364 <span><code>searchK()</code>: fit 5 models and score each. A few minutes on Nuvolos</span><i>run together</i></p>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="46%"}
+```r
+k_search <- searchK(
+  nhs_dfm,
+  K = seq(4, 20, 4),   # 4, 8, 12, 16, 20
+  N = 500, heldout.seed = 123
+)
+```
+
+::: {.ask style="font-size:0.72em"}
+What makes a set of topics good?
+:::
+
+```{=html}
+<div class="calc sm">
+  <div class="fragment" data-fragment-index="1"><span class="cl">Exclusivity</span><span class="cx">higher is better</span></div>
+  <div class="fragment" data-fragment-index="2"><span class="cl">Coherence</span><span class="cx">higher is better</span></div>
+  <div class="fragment" data-fragment-index="3"><span class="cl">Lower bound</span><span class="cx">fit: higher <small>look for where it flattens</small></span></div>
+  <div class="fragment" data-fragment-index="3"><span class="cl">Residual</span><span class="cx">left over: lower <small>above 1: more topics?</small></span></div>
+</div>
+```
+:::
+
+::: {.column width="54%"}
+::: {.r-stack}
+```{r}
+#| echo: false
+#| fig-width: 6
+#| fig-height: 2.9
+ggplot() + theme_void()
+```
+
+::: {.fragment fragment-index=1}
+```{r}
+#| echo: false
+#| fig-width: 6
+#| fig-height: 2.9
+excl_plot() + labs(title = "Exclusive: a word marks one topic (“told”), not many (“phone”)")
+```
+:::
+
+::: {.fragment fragment-index=2}
+```{r}
+#| echo: false
+#| fig-width: 6
+#| fig-height: 2.9
+coh_plot()
+```
+:::
+:::
+
+::: {.fragment fragment-index=4}
+::: {.card .compact .dark}
+[They pull apart]{.ct}
+Few broad topics: coherent, not exclusive. Many narrow ones: the reverse. So you choose *K*, and check by **reading the topics**.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 3 minutes (skip to your turn D if behind). Start `searchK` on Nuvolos now, before this slide, so it is done by your turn D.
+
+- Same problem as choosing *k* in k-means (Lab 8): there is no single right *K*. `searchK()` fits the model at five values and computes four statistics for each. N = 500 reviews are held out for the ones that need unseen data. Ask what would make a set of topics good.
+- Click: exclusivity. The picture from before: a topic is sharper when its words are its own. Averaged over the top words of all topics.
+- Click: semantic coherence. If a review has one of a topic's top five words, how often does it have another? For topic `r k_hi` (`r paste(top5[k_hi, ], collapse = ", ")`): `r pct(cooc[k_hi])`. For topic `r k_lo` (`r paste(top5[k_lo, ], collapse = ", ")`): `r pct(cooc[k_lo])`. The first is a theme people write about in one breath; the second is a loose collection. The statistic `stm` reports is a version of this count.
+- Click: the other two are about fit. The lower bound is how well the model reproduces the count table; residual dispersion is what it leaves over.
+- Click: the trap, also in the notebook's quote from Weston et al. (line 333): coherence is easiest with few, broad topics, exclusivity with many narrow ones. So no number picks *K* for you.
+:::
+
+## Your turn D: which K? {.yourturn}
+
+```{=html}
+<div class="timer" data-minutes="4"></div>
+```
+
+:::: {.yt}
+
+::: {.tasks}
+[Part III · lines 335–370 · in pairs]{.lbl}
+
+1. **Lines 336–361:** run `searchK()` and the plot (give it a few minutes).
+2. **For each of the four panels:** which way is better, and what does the line do as *K* grows?
+3. **Line 368:** which *K* would you choose? Write one sentence that uses **at least two** panels.
+4. **What else** would you do before you commit to that *K*?
+:::
+
+::: {.cheat}
+[What to look for]{.lbl}
+
+| Panel | Better is | A hint |
+|---|---|---|
+| Exclusivity | higher | where does it stop rising? |
+| Semantic coherence | higher | it falls as *K* grows: expected |
+| Lower bound | higher | do the steps get smaller? |
+| Residual dispersion | lower | is it below 1 anywhere? |
+
+::: {.hints}
+- The best *K* is not the maximum of one panel
+- Where a line **flattens** is a candidate
+- A model you cannot read is not a good model
+:::
+
+::: {.stuck}
+**Stuck?**
+
+- Still running: the plot code needs `k_search`: wait for line 336
+- `unnest` error: rerun line 336 and then 343
+:::
+:::
+
+::::
+
+::: {.notes}
+Your turn, 4 minutes. Click the timer (or press T). Not everybody's `searchK()` will have finished on Nuvolos: pair them with someone whose has, or show the next slide's plot.
+
+- The answer slide says 12, with 16 as a defensible alternative. Accept any choice that is argued from at least two panels.
+- Task 4: read the top words for each candidate K and ask whether the extra topics are new themes or splits of old ones. `labelTopics(stm(nhs_dfm, K = 12))`.
+- Fast finishers: refit with `K = 12` and compare the topic names to the ten we named.
+:::
+
+## Answers D: which K? {.solution}
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="58%"}
+```{r}
+#| echo: false
+#| fig-width: 6.6
+#| fig-height: 4.5
+k_plot()
+```
+:::
+
+::: {.column width="42%"}
+::: {.card .compact}
+[Where lines flatten]{.ct}
+Exclusivity rises fast to 12, then barely (`r f2(kr$exclus[3])` to `r f2(kr$exclus[4])`), and slips at 20. The lower bound improves by less each time.
+:::
+
+::: {.fragment}
+::: {.card .compact .line}
+[What does not decide]{.ct}
+Coherence falls as *K* grows: expected. Residual dispersion stays above 1 everywhere (`r f2(min(kr$residual))` to `r f2(max(kr$residual))`).
+:::
+:::
+
+::: {.fragment}
+::: {.card .compact .dark}
+[So: about 12, then read them]{.ct}
+12 is a compromise, 16 is defensible if exclusivity matters most. The statistics narrow the choice; **reading the topics** makes it.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 3 minutes. The notebook plot, with 5 values of *K* (4, 8, 12, 16, 20). The line at lines 331 says "3 to 20" but the code runs 4 to 20 in steps of 4.
+
+- Exclusivity: from `r f2(kr$exclus[1])` at 4 topics to `r f2(kr$exclus[3])` at 12, then `r f2(kr$exclus[4])` at 16 and `r f2(kr$exclus[5])` at 20. Most of the gain is by 12.
+- Click: semantic coherence falls steadily (a small uptick at 20) which is expected; the residuals fall but stay above 1, which might suggest still more topics; the lower bound keeps improving with smaller steps and no sharp elbow.
+- Click: 12 as a compromise, 16 if exclusivity is the priority. The notebook model used 10, which is a reasonable and slightly coarser choice. Ask which of our ten topics might split with K = 12 (probably 1, 3 or 8).
+- Last point: all of this comes from a single run. The final choice should depend on whether the topics can be read.
+:::
+
+## Summary
+
+```{=html}
+<div class="tracker"><span class="done">No labels</span><span class="done">I · Rebuild the table</span><span class="done">II · Which are alike?</span><span class="done">III · Themes</span><span class="on">Wrap-up</span></div>
+```
+
+```{=html}
+<div class="checks" style="grid-template-columns:1fr">
+  <div><b>1</b><span><strong>No label, so look for structure.</strong> The table is last week's document-feature matrix. To compare reviews we weight it by <strong>TF-IDF (as proportions)</strong> and compress it with <strong>latent semantic analysis</strong>: each review becomes 10 numbers, and words that keep company share a dimension. In code: <code>dfm_tfidf(scheme_tf = "prop")</code>, <code>textmodel_lsa()</code></span></div>
+  <div><b>2</b><span><strong>Cosine similarity</strong> compares the angle between two reviews, not the distance, so length does not matter. A high score says <em>same theme</em>, not <em>same story</em>. In code: <code>textstat_simil(method = "cosine")</code></span></div>
+  <div><b>3</b><span><strong>A topic model</strong> finds topics (lists of words, ranked by FREX) and gives each review a <strong>mix</strong>. We name the topics, choose <em>K</em>, and can let the mix depend on a column. In code: <code>stm(K = 10)</code>, <code>labelTopics()</code>, <code>estimateEffect()</code>, <code>searchK()</code></span></div>
+</div>
+```
+
+**Question:** a practice wants to know why patients are unhappy. What would you do with these tools, and what would you check before telling them?
+
+::: {.notes}
+Wrap-up, 3 minutes.
+
+- Recap in three sentences. The three cards are the three blocks of the lab.
+- Exit question: the unsupervised answer is: fit a topic model, name the topics, and estimate which are more common in negative reviews. Last session's keyness plot says nearly the same. Checks: whether the topics can be read, whether the choice of *K* changes the answer, and reading a few reviews from the top topics, so the story is not only the model's. Caution that the reviews are a self-selected sample.
+- What to take from today: no model told us what the themes were. We chose how many, we named them, and we decided whether the result made sense. That judgement is part of the method.
+:::
+
+## Further reading {.closing}
+
+- The completed notebook goes up after class.
+- [Structural Topic Models: `stm` package site](https://www.structuraltopicmodel.com): the papers, a vignette and the diagnostics behind `searchK()`.
+- [Weston et al. (2023), *Advances in Methods and Practices in Psychological Science*](https://journals.sagepub.com/doi/full/10.1177/25152459231160105): the paper the notebook's choice of *K* follows.
+- [quanteda tutorials](https://tutorials.quanteda.io): latent semantic analysis and document similarity with the same functions as today.
+- [*Text Mining with R*](https://www.tidytextmining.com) (Silge and Robinson): chapter 6 on topic models. Free online.
+
+::: {.notes}
+- Latent Dirichlet allocation is the model underneath the topic model. It is the most common name for "topic model" in the literature, and `stm` is an extension of it. Mention it only if asked.
+:::
+
+## 30 seconds of feedback {.closing}
+
+:::: {.columns style="align-items:center"}
+
+::: {.column width="45%" style="text-align:center"}
+![](images/feedback-qr.svg){width="380" fig-alt="QR code linking to the feedback survey"}
+:::
+
+::: {.column width="55%"}
+::: {.card .dark}
+[How was today's lab?]{.ct}
+Scan the code, or open <a href="https://forms.gle/i3uobCAaGmkzf1ns7" style="color:#fff;text-decoration:underline">forms.gle/i3uobCAaGmkzf1ns7</a>. It takes 30 seconds and changes what next week looks like.
+:::
+:::
+
+::::
+
+::: {.notes}
+- Leave this slide up while people pack up. Ask them to fill it in before leaving.
+:::

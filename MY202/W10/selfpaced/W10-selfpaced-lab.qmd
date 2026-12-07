@@ -1,0 +1,852 @@
+---
+title: "Finding themes in text: similarity and topics"
+subtitle: "MY202 · Lab 10 · Self-paced guide"
+author: "Jonas Weinert"
+date: today
+date-format: "D MMMM YYYY"
+format: lse-html
+
+execute:
+  echo: false
+  message: false
+  warning: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+# The outputs on this page are real: they come from running the lab code on the lab data.
+knitr::opts_knit$set(root.dir = "../notebooksanddata")
+```
+
+```{r}
+#| label: shared
+#| include: false
+# The guide uses exactly the same data and examples as the Lab 10 slides:
+# it runs the slides' setup, data and visuals chunks, so the two can never disagree.
+deck <- readLines("../slides/W10-lab-slides.qmd")
+chunk_code <- function(label) {
+  start <- which(deck == paste0("#| label: ", label))
+  ends <- which(deck == "```")
+  deck[(start + 1):(min(ends[ends > start]) - 1)]
+}
+code <- unlist(lapply(c("setup", "data", "visuals"), chunk_code))
+code <- code[!grepl("^#\\|", code) & !grepl("opts_knit", code)]
+eval(parse(text = code), envir = globalenv())
+options(width = 76, tibble.print_min = 6, tibble.print_max = 40, pillar.max_extra_cols = 0)
+small_titles <- theme(plot.title = element_text(size = 12.5))
+html <- function(x) cat("```{=html}\n", x, "\n```\n")
+
+# The café reviews without their themes: the page asks first and shows them afterwards.
+bare_panel <- function() {
+  paste0('<div class="bw"><p class="bw-title">Six reviews of a café (made up)</p>',
+         paste0('<div class="bw-row"><div class="bw-body">', esc(cafe$review), "</div></div>", collapse = ""), "</div>")
+}
+words_table <- function() {
+  rows <- map_chr(1:10, \(k) paste0("<tr><td class='n'>", k, "</td><td>", paste(frex[k, ], collapse = ", "), "</td></tr>"))
+  paste0('<div class="bw"><table class="topic-t"><tr><th>Topic</th><th>Top 7 words by FREX</th></tr>', paste(rows, collapse = ""), "</table></div>")
+}
+most_similar <- data.frame("Doc 1" = rownames(sm)[best[1]], "Doc 2" = colnames(sm)[best[2]], similarity = best_sim, check.names = FALSE, row.names = NULL)
+n_full <- nfeat(dfm(tokens(corpus(nhs_reviews, text_field = "review_text"), remove_punct = TRUE, remove_symbols = TRUE, remove_numbers = TRUE) |>
+                      tokens_remove(stopwords("en"))))
+# claims made in the text of this page
+stopifnot(n_full > 7500, n_full < 7700, sum(sim_vals > 0) / n_pairs > 0.6, order(-theta_ex)[1:2] == c(4, 2))
+```
+
+```{=html}
+<style>
+.bw { background: #fff; border: 1px solid #E3E3E3; border-radius: 12px; padding: 0.8em 1.1em; margin: 1em 0 1.2em; overflow-x: auto; }
+.bw-title { font-family: "Montserrat", sans-serif; font-weight: 700; font-size: 0.92rem; margin: 0 0 6px; }
+.bw-row { display: flex; align-items: center; gap: 12px; padding: 6px 0; border-bottom: 1px solid #E8E8E8; line-height: 1.5; }
+.bw-row:last-of-type { border-bottom: none; }
+.bw-lab { display: inline-block; flex: 0 0 5.6em; width: 5.6em; text-align: center; font-family: "Montserrat", sans-serif; font-weight: 700; font-size: 0.78rem; border-radius: 6px; padding: 2px 0; color: #fff; }
+.bw-lab.th-coffee { background: #8A5A00; } .bw-lab.th-service { background: #1F4E79; } .bw-lab.th-waiting { background: #6A3D9A; }
+.hlw { border: 1.5px solid transparent; border-radius: 5px; padding: 0 2px; }
+.hlw.c { background: #F6EBD2; border-color: #8A5A00; }
+.hlw.s { background: #EAF1F8; border-color: #1F4E79; }
+.hlw.w { background: #EFE7F6; border-color: #6A3D9A; }
+.hlw.o { background: #F2F2F2; border-color: #9A9A9A; } .hlw.off { color: #9A9A9A; }
+.tk { display: inline-block; border: 1.5px solid #C4C4C4; border-radius: 6px; padding: 0 6px; margin: 2px; background: #FAFAFA; }
+.tk.same { background: #FFF6DB; border-color: #1A1A1A; border-style: dashed; }
+.bw-lab.th-topic { background: #6B6B6B; }
+.quote { line-height: 1.6; background: #F7F7F7; border-left: 4px solid #6B6B6B; border-radius: 0 8px 8px 0; padding: 8px 14px; margin: 1em 0; }
+.quote small { display: block; font-weight: 700; color: #6B6B6B; }
+table.lsa-t, table.topic-t { border-collapse: collapse; width: 100%; font-size: 0.82rem; margin: 0; }
+table.lsa-t th, table.topic-t th { font-family: "Montserrat", sans-serif; font-weight: 700; padding: 4px 6px; border-bottom: 2px solid #1A1A1A; }
+table.lsa-t td { padding: 2px 6px; text-align: center; border-bottom: 1px solid #EEE; }
+table.lsa-t th { text-align: center; }
+table.lsa-t td.pole { text-align: left; font-weight: 700; color: #6B6B6B; white-space: nowrap; }
+table.lsa-t tr.bot.first td { border-top: 2px solid #1A1A1A; }
+table.lsa-t tr.top td:not(.pole) { color: #1F4E79; } table.lsa-t tr.bot td:not(.pole) { color: #E2001A; }
+table.topic-t th, table.topic-t td { text-align: left; }
+table.topic-t td { padding: 4px 6px; border-bottom: 1px solid #EEE; }
+table.topic-t td.n { font-weight: 700; color: #6B6B6B; }
+</style>
+```
+
+## Before you start
+
+This page walks you through Lab 10 one small step at a time. It assumes you have done Labs 1 to 9: in particular, last week's **document-feature matrix** and **TF-IDF**. Everything new is explained the first time it appears, and there is a [glossary](#glossary) at the end.
+
+**What's new this week.** The data are the same `r big(nrow(nhs_reviews))` reviews of GP practices as last week. Last week we **predicted a label** (positive or negative) from the words. This week there is nothing to predict. We look for **structure**:
+
+- **Which reviews are alike?** TF-IDF, latent semantic analysis, cosine similarity.
+- **What themes run through them?** A topic model.
+
+This is called **unsupervised learning**, like the clustering and dimension reduction of Labs 7 and 8, now on text. There is no test set and no score that says you are right: you judge the result by reading it.
+
+:::: {.legend}
+::: {.l-do}
+**Your turn**
+Something to do in the notebook. The box says which notebook lines to go to.
+:::
+::: {.l-see}
+**What you should see**
+The real result R gives back. Compare it with yours.
+:::
+::: {.l-idea}
+**Big idea**
+A concept worth remembering beyond today.
+:::
+::: {.l-quiz}
+**Check yourself**
+A quick question. Click an answer to see if you were right.
+:::
+::::
+
+At the end of each step there is a **Mark as done** button. Your ticks are saved in this browser, so you can close the page and pick up where you left off.
+
+**There is little code to write this week**: one pipe you already know. The work is in **interpreting** what comes out. Many steps on this page ask you a question before they show the answer: decide on your own answer before you open the box. All line numbers refer to the student notebook (`my202-10-lab-student.qmd`).
+
+::: {.callout-note title="Plan for about 2 hours"}
+Part I (rebuild the table) takes about 15 minutes, Part II (which reviews are alike) about 45, Part III (themes) about 60. The topic models can take a few minutes to run on Nuvolos.
+:::
+
+### Open the notebook and run the setup chunk {.step}
+
+::: {.doit q="Setup · notebook lines 20–53"}
+1. Open the Lab 10 **student notebook** on Nuvolos.
+2. Run the chunk at **lines 39–53**. It loads ten packages.
+:::
+
+| Package | What it gives you |
+|---|---|
+| `quanteda`, `quanteda.textstats`, `quanteda.textplots` | Last week's text tools, and `textstat_simil()` for similarity. |
+| `quanteda.textmodels` | `textmodel_lsa()`, latent semantic analysis. New. |
+| `stm` | Structural topic models. New. |
+| `tidystm` | Turns the topic model's effects into a table you can plot. New. |
+| `plotly`, `gt` | An interactive plot and a formatted table. |
+| `tidyverse`, `ggsci` | As in earlier labs. |
+
+::: {.callout-important title="Does a package fail to load?"}
+Run these once in the console, then run the setup chunk again. The notebook's install chunk leaves out `quanteda.textmodels`.
+
+```r
+install.packages(c("quanteda.textmodels", "stm", "devtools"))
+devtools::install_github("mikajoh/tidystm", dependencies = TRUE)
+```
+
+`tidystm` is not on CRAN, R's main package store, so it is installed from its author's page on GitHub.
+:::
+
+::: {.callout-tip collapse="true" title="Working on your own computer?"}
+You also need `quanteda`, `quanteda.textstats`, `quanteda.textplots`, `plotly`, `gt`, `ggsci` and `tidyverse`. The file `NHS-reviews.csv` must sit in a folder called `data` next to the notebook.
+:::
+
+::: {.callout-note title="The title says Week 08"}
+The notebook is titled "Week 08 - Student Solutions". It is the right file: the Week 10 student version.
+:::
+
+### The idea: which reviews belong together? {.step}
+
+Here are six reviews of a café. They are made up. **Sort them into three piles. What is each pile about?**
+
+```{r}
+#| results: asis
+html(bare_panel())
+```
+
+::: {.callout-tip collapse="true" title="Compare with our answer"}
+```{r}
+#| results: asis
+html(cafe_panel())
+```
+
+**Coffee, service, waiting.** For two of the piles you could simply match a word: *coffee* appears in both coffee reviews, *waited* in both waiting reviews.
+
+**The middle pile is different.** "The staff were friendly and kind" and "Our waiter was polite and quick" have **no word in common** once words like *the* and *was* are removed. You still put them together. A table of word counts would call them unrelated.
+
+**And nobody gave you the piles.** No column said "coffee" or "service". You found the themes in the text.
+:::
+
+## Part I: Rebuild the table {#part1}
+
+**About 15 minutes.** Everything today starts from last week's document-feature matrix.
+
+### Your turn: build the document-feature matrix {.step}
+
+::: {.doit q="Code · notebook lines 59–78"}
+1. Run the chunk at lines 59–64 to read the reviews.
+2. The chunk at lines 68–78 is almost empty: it has `nhs_reviews` and five comments. Write one pipe that does what the comments say.
+:::
+
+::: {.callout-tip collapse="true" title="Stuck? A hint"}
+The five comments are five functions, in order: `corpus()`, `tokens()`, `tokens_remove()`, `dfm()`, `dfm_trim()`. Remember that `corpus()` needs to know which column holds the text.
+:::
+
+::: {.callout-tip collapse="true" title="Show the code"}
+```r
+nhs_dfm <-
+  nhs_reviews |>
+  corpus(text_field = "review_text") |>
+  tokens(remove_punct = TRUE, remove_symbols = TRUE, remove_numbers = TRUE) |>
+  tokens_remove(pattern = stopwords("en")) |>
+  dfm() |>
+  dfm_trim(min_termfreq = 12)
+
+nhs_dfm
+```
+
+- `corpus()` makes a collection of documents, one per review.
+- `tokens()` cuts each review into words and drops punctuation, symbols and numbers.
+- `tokens_remove()` takes out the **stopwords**, very common words such as *the* and *was*.
+- `dfm()` counts: one row per review, one column per word.
+- `dfm_trim()` keeps only the words used at least 12 times.
+:::
+
+::: {.expect}
+```{r}
+print(nhs_dfm, max_ndoc = 4, max_nfeat = 7)
+```
+:::
+
+`r big(nrow(nhs_dfm))` reviews and `r big(nfeat(nhs_dfm))` words. Without the trim there would be `r big(n_full)` columns. A word used once or twice cannot say much about **other** reviews.
+
+::: {.idea}
+Each review is now a **row of numbers**. "How alike are two reviews?" becomes "how alike are two rows?".
+:::
+
+## Part II: Which reviews are alike? {#part2}
+
+**About 45 minutes.** Three ideas: weigh the words, compress the columns, compare the angle.
+
+### The idea: proportions, not counts {.step}
+
+Last week's **TF-IDF** gives a word more weight when it is frequent in a review and less when it is in most reviews. This week there is one change: `scheme_tf = "prop"`. Look at two real reviews.
+
+```{=html}
+<p class="quote"><small>Short review, `r nt[[i_short]]` words</small>“`r esc(nhs_reviews$review_text[i_short])`”</p>
+<p class="quote"><small>Long review, `r nt[[i_long]]` words (the beginning)</small>“`r esc(str_trunc(nhs_reviews$review_text[i_long], 150))`”</p>
+```
+
+Both use the word *staff* once. **Should it count the same in both?**
+
+::: {.callout-tip collapse="true" title="Compare with our answer"}
+```{r}
+#| fig-width: 6.5
+#| fig-height: 2.6
+tf_step(2) + small_titles
+```
+
+In the short review *staff* is `r pct(tf_short)` of everything said; in the long one `r pct(tf_long, 1)`. With `scheme_tf = "prop"` a word is measured as a **share** of its review.
+
+Why it matters: each dot below is a review. Across is how long it is, up is its score on one of the dimensions you are about to compute.
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 3.4
+len_plot() + small_titles
+```
+
+With raw counts (left) the dimension is almost the same thing as review length: correlation `r f2(len_r_counts)`. It would measure how much people wrote, not what about. With proportions (right) the strongest link to length is `r f2(len_r_prop)`.
+:::
+
+::: {.doit q="Run · notebook lines 86–90"}
+Run the chunk. It stores the weighted table as `nhs_tfidf`.
+:::
+
+### The idea: no shared words, same theme {.step}
+
+```{=html}
+<p class="quote"><small>Review `r pa`</small>“`r esc(nhs_reviews$review_text[pa])`”</p>
+<p class="quote"><small>Review `r pb`</small>“`r esc(nhs_reviews$review_text[pb])`”</p>
+```
+
+**Do these share a word? Are they about the same thing?**
+
+::: {.callout-tip collapse="true" title="Compare with our answer"}
+They share **no word**, and both praise the team. In the TF-IDF table their similarity is exactly `r f2(cos_tfidf)`: as different as two reviews can be. You see one theme; the table sees nothing, because *staff* and *team* are two unrelated columns.
+:::
+
+### The idea: words that keep company {.step}
+
+How could a computer learn that *staff* and *team* belong together? Here is a table small enough to read: eight made-up reviews of two or three words. Reviews 1 and 2 (in the box) share no word.
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 4.2
+toy_step(1) + small_titles
+```
+
+Now colour the table by which words turn up **together**.
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 4.2
+toy_step(2) + small_titles
+```
+
+*staff* is never in a review with *team*. But *staff* is found with *friendly* and *helpful*, and so is *team*. The four blue words keep each other's company; the four red ones keep theirs. Nobody told the table about these two families: they are in its pattern.
+
+**Latent semantic analysis (LSA)** uses that pattern. It replaces the eight word columns by a few new ones, here two, built so that words from the same family push in the same direction. Each review becomes a point:
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 4.2
+toy_step(3) + small_titles
+```
+
+All four blue reviews lie on one line from 0, all four red ones on another. Reviews 1 and 2 point the same way, although they share no word.
+
+```{=html}
+<div class="calc-g">
+  <div><span>8 word columns</span><b>similarity `r f2(toy_cos_before)`</b><small>reviews 1 and 2 share no word</small></div>
+  <div class="hl"><span>2 dimensions</span><b>similarity `r f2(toy_cos_after)`</b><small>they lie in the same direction</small></div>
+</div>
+```
+
+::: {.idea}
+"Latent" means hidden: the families are not columns of the data, they are found in it. LSA turns a family of words into one **direction**.
+:::
+
+On the real data there are `r big(nfeat(nhs_dfm))` words and we ask for 10 dimensions:
+
+```{=html}
+<div class="calc-g">
+  <div><span>Start</span><b>`r big(nrow(nhs_dfm))` reviews × `r big(nfeat(nhs_dfm))` words</b><small>mostly zeros</small></div>
+  <div class="hl"><span>$docs</span><b>`r big(nrow(nhs_lsa$docs))` reviews × `r ncol(nhs_lsa$docs)`</b><small>a score for each review on each dimension</small></div>
+  <div class="hl"><span>$features</span><b>`r big(nrow(nhs_lsa$features))` words × `r ncol(nhs_lsa$features)`</b><small>a loading for each word on each dimension</small></div>
+</div>
+```
+
+### Run it: latent semantic analysis {.step}
+
+::: {.doit q="Run · notebook lines 98–129"}
+Run the chunk at lines 106–108, then the one at lines 113–129.
+:::
+
+::: {.anatomy}
+`nhs_lsa <-` [`textmodel_lsa(`]{.tok}[`nhs_tfidf`]{.tok}`,` [`nd = 10`]{.tok}`)`
+
+1. **Latent semantic analysis**, built on a singular value decomposition, like PCA in Lab 7.
+2. **The table to compress**: the TF-IDF weights.
+3. **Keep 10 dimensions.** There is no rule; 10 to 50 is reasonable here.
+:::
+
+::: {.callout-tip collapse="true" title="How is this different from PCA?"}
+PCA first subtracts each column's mean. That would turn the many zeros of a text table into other numbers. LSA works on the table as it is.
+:::
+
+For the two real reviews from before (*staff, care, fantastic* and *team, committed, polite*) the similarity goes from `r f2(cos_tfidf)` in the word table to `r f2(cos_lsa)` after LSA.
+
+**What does one dimension look like?** Every word has a **loading** on it: a place on a line. Here are the seven words furthest to each side on dimension 2. What does each side have in common?
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 4.2
+dim_step(1) + small_titles
+```
+
+::: {.callout-tip collapse="true" title="Compare with our answer"}
+On the right: reaching the practice (*call*, *get*, *appointment*, *phone*). On the left: vaccination clinics (*jab*, *flu*, *vaccination*, *organised*).
+
+A review gets a **score** from the words it uses. This real review uses three words from the right, in boxes, and has the highest score of the short reviews:
+
+```{=html}
+<p class="quote"><small>Review `r i_d2_top`</small>“`r esc(nhs_reviews$review_text[i_d2_top])`”</p>
+```
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 4.2
+dim_step(2) + small_titles
+```
+
+This one uses words from the left, and has the lowest:
+
+```{=html}
+<p class="quote"><small>Review `r i_d2_bot`</small>“`r esc(nhs_reviews$review_text[i_d2_bot])`”</p>
+```
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 4.2
+dim_step(3) + small_titles
+```
+:::
+
+The second chunk writes each such scale as two lists. It shows, for the first five dimensions, the seven words with the highest and the seven with the lowest loading:
+
+::: {.expect}
+```{r}
+#| results: asis
+html(paste0('<div class="bw">', lsa_table(1:5), "</div>"))
+```
+:::
+
+::: {.idea}
+Each dimension is a **scale** between two sets of words. A review's score says where it sits on that scale. Which end comes out as "top" is arbitrary: if your table is upside down compared with this one, nothing is wrong.
+:::
+
+### Your turn: name the dimensions {.step}
+
+::: {.doit q="Interpret · notebook line 131"}
+Look at **dimensions 2 and 3**. What do the top words share? What do the bottom words share? Give each dimension a name of the form "A versus B". Write it at line 133.
+:::
+
+::: {.callout-tip collapse="true" title="Compare with our answer"}
+| Dimension | One end | Other end |
+|---|---|---|
+| 1 | praise for the staff and the practice | odd one-off words (*web*, *letters*, *green*): not a theme |
+| 2 | phoning to get an appointment | flu and Covid jabs that went well |
+| 3 | what a jab visit took (waiting, phoning) | thanks to the staff |
+
+Your names can differ. Treat any name as provisional until you have read some reviews from each end, which is the next step.
+:::
+
+### Run it: where does each review sit? {.step}
+
+::: {.doit q="Run · notebook lines 135–167"}
+1. Run the chunk. The plot is interactive: point at a dot to read its review.
+2. Read a few reviews at the far top and far bottom of **dimension 2**. Do they match your name?
+:::
+
+::: {.expect}
+```{r}
+#| fig-width: 7
+#| fig-height: 4.6
+scores_plot(label = TRUE)
+```
+:::
+
+The two labelled dots are short reviews at the two ends of dimension 2: one about not getting through on the phone, one about a flu jab. Most reviews sit in the crowd in between, because most mix several things.
+
+### The idea: cosine similarity {.step}
+
+Three made-up reviews. In each, count two kinds of word: words about staff and words about waiting. Each review is then a dot. **Which review is more like A: B or C?**
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 3.9
+cos_step(1) + small_titles
+```
+
+::: {.callout-tip collapse="true" title="Compare with our answer"}
+Most people say B: A and B are both mostly about staff. Now draw each review as an **arrow** from 0. Its length is how much was written; its direction is what the review is about.
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 3.9
+cos_step(2) + small_titles
+```
+
+Measure **by distance** between the tips, and C is nearer to A (`r f2(dist_ac)`) than B is (`r f2(dist_ab)`). That is the wrong answer, and only because B is long.
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 3.9
+cos_step(3) + small_titles
+```
+
+Measure **by the angle** between the arrows instead. A and B are `r deg(1, 2)` degrees apart, A and C `r deg(1, 3)`. The **cosine** of the angle is 1 when two arrows point the same way and falls as they open up: `r f2(cos_ab)` for B, `r f2(cos_ac)` for C.
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 3.9
+cos_step(4) + small_titles
+```
+:::
+
+::: {.idea}
+**Cosine similarity** compares the direction of two documents, not their size. 1 means the same direction, 0 unrelated, −1 opposite.
+:::
+
+### Run it: similarity between all reviews {.step}
+
+::: {.doit q="Run · notebook lines 169–245"}
+Run the three chunks in order. The first compares every review with every other one.
+:::
+
+::: {.anatomy}
+`nhs_similarity <-` [`textstat_simil(`]{.tok}[`as.dfm(nhs_lsa$docs)`]{.tok}`,` [`method = "cosine"`]{.tok}`,` [`margin = "documents"`]{.tok}`) |>` [`as.matrix()`]{.tok}
+
+1. **Compute similarities.**
+2. **Between the 10 LSA scores** of each review, not the word counts.
+3. **Using the cosine.**
+4. **Compare reviews** with each other (rows), not dimensions.
+5. **As a square table**: one row and one column per review.
+:::
+
+That gives `r big(n_pairs)` pairs. Their distribution:
+
+::: {.expect}
+```{r}
+#| fig-width: 6.5
+#| fig-height: 3.4
+sim_plot()
+```
+:::
+
+Half of all pairs are below `r f2(sim_q[[1]])`. Only 1 in 100 is above `r f2(sim_q[[2]])`. The red line marks the pair the last chunk finds:
+
+::: {.expect}
+```{r}
+most_similar
+```
+:::
+
+```{=html}
+<p class="quote"><small>Review `r best[1]`</small>“`r esc(nhs_reviews$review_text[best[1]])`”</p>
+<p class="quote"><small>Review `r best[2]`</small>“`r esc(nhs_reviews$review_text[best[2]])`”</p>
+```
+
+**Do these two look similar to you?** (notebook line 247)
+
+::: {.callout-tip collapse="true" title="Compare with our answer"}
+Yes, in theme: both describe a phone call with a GP, mention face-to-face appointments and end with praise. But they are not the near-copies that `r round(best_sim, 3)` suggests. One is about an online referral form, the other about tests within two weeks.
+
+LSA compares positions in only 10 dimensions, so those details are lost. And this is the **highest** of `r big(n_pairs)` scores, the most extreme case there is.
+:::
+
+:::: {.quiz}
+Two reviews have a cosine similarity of 0.95 in LSA space. What can you conclude?
+
+::: {.opt}
+They use mostly the same words
+
+::: {.fb}
+Not necessarily. The pair with no shared word scored `r f2(cos_lsa)`.
+:::
+:::
+
+::: {.opt .right}
+They are about a similar theme
+
+::: {.fb}
+Yes: same theme, not necessarily the same story. Read them to find out.
+:::
+:::
+
+::: {.opt}
+95% of their text is the same
+
+::: {.fb}
+A cosine is not a percentage of shared text. It is about the angle between two rows of 10 scores.
+:::
+:::
+::::
+
+## Part III: What are the themes? {#part3}
+
+**About 60 minutes.** A topic model gives each review a mix of themes.
+
+### The idea: a topic is a list of words {.step}
+
+```{=html}
+<p class="quote"><small>A real review (a negative one)</small>“`r esc(nhs_reviews$review_text[ex])`”</p>
+```
+
+**What is this review about? One theme, or more?**
+
+::: {.callout-tip collapse="true" title="Compare with the model's answer"}
+Here is the same review with every word coloured by the topic the model thinks it most likely came from. Grey words are stopwords or were trimmed, so the model never saw them.
+
+```{=html}
+<p class="quote" style="line-height:1.9"><small>The same review, coloured</small>“`r review_coloured()`”</p>
+```
+
+Two colours, two themes: blue words about getting an appointment, brown words about prescriptions and complaints. The colours come from two **topics**. A topic is a list of words, each with a weight:
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 3.8
+lists_plot()
+```
+
+Add up the colours and you get the review's **mix**:
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 3.8
+mix_plot()
+```
+
+Mostly two: booking appointments (`r pct(theta_ex[4])`) and prescriptions and the website (`r pct(theta_ex[2])`). The names are ours. The model only gives each topic a number and a list of words.
+:::
+
+::: {.idea}
+In a **topic model**, a **topic** is a list of words with a weight for each, and a **document** is a **mix** of topics whose shares add up to 100%. You choose how many topics; the model finds them.
+:::
+
+This is easier to read than LSA, where each dimension has two ends and a review's scores add up to nothing in particular.
+
+### Run it: fit the topic model {.step}
+
+::: {.doit q="Run · notebook lines 251–273"}
+Run the chunk at lines 263–265. It prints many lines of progress and may take a few minutes. Then run lines 271–273.
+:::
+
+::: {.anatomy}
+`nhs_tm <-` [`stm(`]{.tok}[`nhs_dfm`]{.tok}`,` [`K = 10`]{.tok}`)` &nbsp; [`labelTopics(nhs_tm)`]{.tok}[`$frex`]{.tok} `|>` [`t()`]{.tok}
+
+1. **Fit a structural topic model.**
+2. **To the document-feature matrix** (counts, not TF-IDF).
+3. **With 10 topics.**
+4. **List the top words** of each topic,
+5. **ranked by FREX**,
+6. **and flip the table** so that each topic is a column.
+:::
+
+Why FREX? Here are two of the topics, each by its eight **most probable** words. **Can you tell them apart?**
+
+```{r}
+#| results: asis
+html(str_replace_all(word_lists(prob8, "The 8 most probable words of two topics", frag = 1), 'fragment hlw same" data-fragment-index="1"', 'same"'))
+```
+
+Hard: the words in dashed boxes (`r paste(shared48, collapse = ", ")`) are in **both** lists. A word that is frequent in one topic is often frequent in others too. The chart shows how the use of two words is divided between the ten topics:
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 3
+excl_plot() + small_titles
+```
+
+*phone* is spread over several topics, so it cannot name one. *told* is `r pct(max(excl[, "told"]))` in topic 8: it is **exclusive** to it. **FREX** ranks words that are both **fre**quent in a topic and **ex**clusive to it. The same two topics, ranked by FREX:
+
+```{r}
+#| results: asis
+html(word_lists(frex, "The same two topics, ranked by FREX"))
+```
+
+Now topic 4 is about booking and topic 8 about being kept on the phone, and no word is in both lists.
+
+### Your turn: name the topics {.step}
+
+::: {.doit q="Interpret · notebook lines 275–279"}
+Give each of the ten topics a name of two to four words. Start with the one you are surest about. Which is hardest to name, and why?
+:::
+
+::: {.expect data-label="What you should see (turned on its side)"}
+```{r}
+#| results: asis
+html(words_table())
+```
+:::
+
+::: {.callout-tip collapse="true" title="Want to check a name?"}
+Read the reviews that are most typical of a topic:
+
+```r
+findThoughts(nhs_tm, texts = nhs_reviews$review_text, topics = 4, n = 2)
+```
+:::
+
+::: {.callout-tip collapse="true" title="Compare with our answer"}
+```{r}
+#| results: asis
+cat(paste0(1:10, ". ", topic_names, collapse = "\n"), "\n")
+```
+
+Topics such as blood tests, jabs and booking are clear subjects. Topics 7 and 10 are harder: their words say more about **how** people write (*lovely*, *I've*, *team*) than what about. There is no single right name.
+:::
+
+### Run it: do topics differ between positive and negative reviews? {.step}
+
+::: {.doit q="Run · notebook lines 281–319"}
+Run the three chunks in order. The first fits the model again, the second estimates the effects, the third plots them.
+:::
+
+::: {.anatomy}
+`stm(nhs_dfm, K = 10,` [`prevalence = ~ positive`]{.tok}`)` &nbsp; [`estimateEffect(`]{.tok}[`1:10 ~ positive`]{.tok}`,` [`nhs_tm_prev`]{.tok}`)`
+
+1. **Let the topic shares depend on the label**: positive reviews may have a different mix.
+2. **Estimate that effect**
+3. **for all ten topics**,
+4. **in this model.**
+:::
+
+Last week `positive` was the thing to predict. Here it **explains** how much of each topic a review has.
+
+Before you look at the plot: **which topics do you expect to be more common in negative reviews?**
+
+::: {.callout-tip collapse="true" title="Build the plot, step by step"}
+Take only the **negative** reviews and average each topic's share:
+
+```{r}
+#| fig-width: 7
+#| fig-height: 4.6
+dumb_step(1) + small_titles
+```
+
+Phoning the practice and booking appointments are together over half of an average negative review. Now add the **positive** reviews:
+
+```{r}
+#| fig-width: 7
+#| fig-height: 4.6
+dumb_step(2) + small_titles
+```
+
+The grey line between the two dots is the **gap** for each topic. The notebook's plot shows that gap, positive minus negative, with a confidence interval:
+
+```{r}
+#| fig-width: 7
+#| fig-height: 4.6
+eff_plot() + small_titles
+```
+
+The estimates are slightly smaller than the raw gaps (phoning: `r f2(est(8))` against `r f2(raw_diff[8])`), because the interval also carries the uncertainty of the topic model itself.
+
+Your notebook draws one panel per topic and labels it with the topic's words; this page puts the same estimates on one axis with our names. Your numbers may differ slightly, because `estimateEffect()` uses random simulation.
+:::
+
+Each dot is the average share of the topic in positive reviews **minus** the average share in negative ones. The line is a 95% confidence interval.
+
+**Do the estimates make sense?** (notebook line 323)
+
+::: {.callout-tip collapse="true" title="Compare with our answer"}
+Yes. Negative reviews are about **getting through**: phoning the practice (`r f2(est(8))`) and booking appointments (`r f2(est(4))`), then prescriptions and blood tests. Positive reviews are about **people and jabs**: praise for the staff (+`r f2(est(3))`), flu and Covid jabs, friendly advice. Last week's keyness plot told the same story by a different route.
+
+This describes a difference between the two groups. It does not say what caused it.
+:::
+
+:::: {.quiz}
+The estimate for topic 8, phoning the practice, is `r f2(est(8))`. What does that mean?
+
+::: {.opt}
+The word *told* is used 22% less often in positive reviews
+
+::: {.fb}
+A topic is a whole list of words, not one word.
+:::
+:::
+
+::: {.opt .right}
+Positive reviews give topic 8 about 22 percentage points less of their words than negative reviews do
+
+::: {.fb}
+Yes. It is a difference between two average shares.
+:::
+:::
+
+::: {.opt}
+22% of positive reviews are about topic 8
+
+::: {.fb}
+It is not a share of reviews. Every review is a mix and has some share of every topic.
+:::
+:::
+::::
+
+### Run it: how many topics? {.step}
+
+We chose 10. `searchK()` fits models with other numbers and scores each one.
+
+::: {.doit q="Run · notebook lines 327–364"}
+Run the chunk. It fits five models (4, 8, 12, 16 and 20 topics) and may take a few minutes.
+:::
+
+| Statistic | What it measures | Better is |
+|---|---|---|
+| Exclusivity | Do words belong to one topic rather than many? | higher |
+| Semantic coherence | Do a topic's top words appear in the same reviews? | higher, but it is easiest with few topics |
+| Lower bound | How well does the model fit? | higher; look for where it levels off |
+| Residual dispersion | How much is left unexplained? | lower; above 1 hints at more topics |
+
+Two of these have pictures you already know. **Exclusivity** is the chart of *phone* and *told*: a set of topics is sharper when words belong to one topic. **Semantic coherence** asks: if a review has one of a topic's top five words, how often does it have another?
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 3
+coh_plot() + small_titles
+```
+
+The first is a theme people write about in one breath; the second is a loose collection of words.
+
+::: {.expect}
+```{r}
+#| fig-width: 7
+#| fig-height: 4.8
+k_plot()
+```
+:::
+
+**Which *K* would you choose?** Write one sentence that uses at least two panels (line 370).
+
+::: {.callout-tip collapse="true" title="Compare with our answer"}
+About **12**. Exclusivity rises quickly up to 12, barely moves at 16 and slips at 20. The lower bound improves by less each time. Coherence falls as *K* grows, which is expected, and the residuals stay above 1 everywhere, so neither settles the question. 16 is defensible if exclusivity matters most.
+
+The line at 331 says 3 to 20; the code tries 4 to 20 in steps of 4.
+:::
+
+::: {.idea}
+No statistic picks *K* for you. The numbers narrow the choice; **reading the topics** makes it.
+:::
+
+## Wrap-up {#wrapup}
+
+### What you learned {.step}
+
+:::: {.legend}
+::: {.l-idea}
+**Compare reviews**
+TF-IDF as proportions, then LSA: each review becomes 10 scores, and words that keep company share a dimension. `dfm_tfidf(scheme_tf = "prop")`, `textmodel_lsa()`.
+:::
+::: {.l-idea}
+**Cosine similarity**
+The angle between two documents, so length does not matter. A high score means the same theme. `textstat_simil()`.
+:::
+::: {.l-idea}
+**Topic models**
+Topics are lists of words, reviews are mixes of topics, and the mix can depend on a column. `stm()`, `labelTopics()`, `estimateEffect()`.
+:::
+::: {.l-idea}
+**Your judgement**
+You name the dimensions and topics, choose *K*, and check the result by reading. `searchK()` only helps.
+:::
+::::
+
+**One question to take away:** a practice wants to know why patients are unhappy. What would you do with these tools, and what would you check before telling them?
+
+::: {.callout-tip collapse="true" title="Compare with our answer"}
+Fit a topic model with the positive or negative label, name the topics, and see which are more common in negative reviews. Before reporting: read typical reviews for those topics, check that a different *K* tells the same story, and say that people who write reviews are not a random sample of patients.
+:::
+
+**Further reading**
+
+- [The `stm` package site](https://www.structuraltopicmodel.com): papers and a worked introduction to structural topic models.
+- [Weston et al. (2023)](https://journals.sagepub.com/doi/full/10.1177/25152459231160105): choosing the number of topics, which the notebook follows.
+- [quanteda tutorials](https://tutorials.quanteda.io): latent semantic analysis and document similarity.
+- [*Text Mining with R*](https://www.tidytextmining.com) (Silge and Robinson), free online: chapter 6 on topic models.
+
+### Glossary {#glossary}
+
+Underlined words on this page are explained in this list. Click or tap one anywhere on the page to see what it means and where it was first explained.
+
+::: {.glossary}
+
+| Word | Meaning |
+|---|---|
+| **cosine similarity** | How closely two documents point in the same direction, from −1 to 1. Their length does not matter |
+| **dimension** []{match="dimensions?"} | In LSA, one of the new columns that replace the word columns: a scale between two sets of words |
+| **document** []{match="documents?"} | One text. Here: one review |
+| **document-feature matrix** []{match="document-feature matrix;DFM"} | The table that text is turned into: one row per document, one column per word, counts in the cells |
+| **FREX** | A ranking of words that are both frequent in a topic and exclusive to it |
+| **latent semantic analysis** []{match="latent semantic analysis;LSA"} | A way of compressing the word columns into a few dimensions, using which words appear together |
+| **loading** []{match="loadings?"} | How strongly a word contributes to a dimension, and towards which end |
+| **stopword** []{match="stopwords?"} | A very common word, such as *the* or *was*, that is removed before counting |
+| **TF-IDF** | A word's weight in a document: higher when frequent there, lower when it is in most documents |
+| **topic** []{match="topics?"} | A list of words with weights, found by a topic model. A document is a mix of topics |
+| **topic model** []{match="topic models?"} | A model that finds a chosen number of topics and each document's mix of them |
+| **unsupervised learning** | Looking for structure in data when there is no outcome to predict |
+:::
