@@ -550,6 +550,48 @@ A cosine is not a percentage of shared text. It is about the angle between two r
 
 **About 60 minutes.** A topic model gives each review a mix of themes.
 
+### The idea: where LSA stops {.step}
+
+LSA was built to **compare**: it puts reviews that are alike next to each other. On dimension 2, a review that is only about phoning sits at one end and a review that is only about a flu jab at the other.
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 4.2
+bridge_step(1) + small_titles
+```
+
+Now a different question: what is a review **about**, and how much? Here is a real review that is about both.
+
+```{=html}
+<p class="quote"><small>Review `r i_mix`</small>“`r esc(nhs_reviews$review_text[i_mix])`”</p>
+```
+
+**Where on the scale should it land?**
+
+::: {.callout-tip collapse="true" title="Compare with our answer"}
+```{r}
+#| fig-width: 6.5
+#| fig-height: 4.2
+bridge_step(2) + small_titles
+```
+
+At `r sc(i_mix)`: the jab words pull one way, the phoning words the other, and one number has to settle in between. Its neighbour at `r sc(i_none)` is a review about a smear test, which uses none of these words. The score cannot tell "both" from "neither". And it has no unit: `r sc(i_mix)` of what?
+
+What we would like to be able to say is how much of the review belongs to each theme:
+
+```{r}
+#| fig-width: 6.5
+#| fig-height: 4.2
+bridge_step(3) + small_titles
+```
+
+Getting through (booking `r pct(theta_mix[4])`, phoning `r pct(theta_mix[8])`) and jabs (`r pct(theta_mix[6])`): a number per theme, never negative, adding up to 100%. These bars come from the model you fit in this part.
+:::
+
+::: {.idea}
+An LSA dimension is a **contrast** with two ends, so one score cannot say a review is about both. A **topic model** gives every review a **share** of each theme. It is not LSA with a different output: it starts again from the count table.
+:::
+
 ### The idea: a topic is a list of words {.step}
 
 ```{=html}

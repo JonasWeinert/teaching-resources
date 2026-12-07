@@ -18,13 +18,13 @@ The data are the same `NHS-reviews.csv` as Lab 9. The download held it next to t
 | 0:15–0:31 | **Counts or proportions?** (3) · **No shared words, same theme** (2) · **How LSA does it** (3) · **LSA in code** (3) · **A dimension is a scale** (3) · **Reading a dimension** (2) | Concept, then run | 82–129 |
 | 0:31–0:42 | **Your turn B** (7 min) + answers (4) | Pairs | 110–167 |
 | 0:42–0:49 | **Cosine similarity** (3) · **The most similar pair** (4) | Concept, then run | 169–249 |
-| 0:49–0:57 | **A review is a mix of topics** (4) · **Fitting a topic model, and FREX** (4) | Concept, then run | 251–273 |
-| 0:57–1:06 | **Your turn C** (6 min) + answers (3) | Pairs | 263–279 |
-| 1:06–1:15 | **Topics that depend on a column** (3) · **effects plot** (4) · **MCQ** (2) | Concept, then run | 281–325 |
-| 1:15–1:25 | **How many topics?** (3) · **Your turn D** (4) + answers (3) | Concept, pairs | 327–370 |
-| 1:25–1:29 | Summary, exit question (3) · feedback (1) | Whole class | |
+| 0:49–0:59 | **LSA places reviews, it does not say what they are about** (3) · **A review is a mix of topics** (3) · **Fitting a topic model, and FREX** (4) | Concept, then run | 251–273 |
+| 0:59–1:08 | **Your turn C** (6 min) + answers (3) | Pairs | 263–279 |
+| 1:08–1:17 | **Topics that depend on a column** (3) · **effects plot** (4) · **MCQ** (2) | Concept, then run | 281–325 |
+| 1:17–1:27 | **How many topics?** (3) · **Your turn D** (4) + answers (3) | Concept, pairs | 327–370 |
+| 1:27–1:30 | Summary, exit question (2) · feedback (1) | Whole class | |
 
-**Will it fit?** 89 minutes planned, 1 spare. Checkpoints: your turn A starts by 0:07, Part II by 0:15, your turn B by 0:31, Part III by 0:49, your turn C by 0:57, "how many topics" by 1:15. **If behind, skip in this order:** (1) the MCQ, 2 min; (2) "counts or proportions", 3 (say its one sentence on the LSA slide); (3) the "how many topics" concept slide, 3 (go straight to your turn D); (4) shorten your turns B and C by 2 each. Do not cut the three picture slides of Part II (how LSA does it, a dimension is a scale, cosine): the exercises depend on them. **Start `searchK()` on Nuvolos early:** it may take minutes there.
+**Will it fit?** 90 minutes planned, **no spare**. Checkpoints: your turn A starts by 0:07, Part II by 0:15, your turn B by 0:31, Part III by 0:49, your turn C by 0:59, "how many topics" by 1:17. **If behind, skip in this order:** (1) the MCQ, 2 min; (2) the bridge slide "LSA places reviews", 3 (say its one sentence); (3) "counts or proportions", 3 (say its one sentence on the LSA slide); (4) the "how many topics" concept slide, 3 (go straight to your turn D); (5) shorten your turns B and C by 2 each. Do not cut the three picture slides of Part II (how LSA does it, a dimension is a scale, cosine): the exercises depend on them. **Start `searchK()` on Nuvolos early:** it may take minutes there.
 
 **Every idea is a picture that builds.** No concept is only stated. Each one gets a picture that is built up one click at a time, and each click adds one thing:
 
@@ -34,6 +34,7 @@ The data are the same `NHS-reviews.csv` as Lab 9. The download held it next to t
 | What LSA does | a table of eight tiny made-up reviews → coloured by which words keep company → the same reviews as points on two new dimensions (similarity of reviews 1 and 2: 0 → 1) |
 | What a dimension is | the words of dimension 2 on a line by loading → a real review that uses words from one end → one that uses the other |
 | Cosine similarity | three made-up reviews as dots → as arrows → the distances between tips (C nearer) → the angles (B nearer). A = (4, 1), B = (8, 4), C = (1, 4): the arrows of A and B are 13° apart, so they do not overlap |
+| Why LSA is not enough (the bridge into Part III) | dimension 2 with the phoning-only and jab-only reviews at its ends → a real review about both lands in the middle (−0.04), next to one about neither (0.00) → what we want instead: a share per theme (booking 36%, phoning 18%, jabs 16%) |
 | A review is a mix | one real review → its words coloured by topic → the two topics as weighted word lists → the review's mix as bars |
 | FREX | two topics by their most probable words → the words they share → where "phone" and "told" sit across topics → the same topics by FREX |
 | The effect of a column | the ten topic names (predict) → average share in negative reviews → add positive reviews, the gap as a line → the gap with its confidence interval |
@@ -44,6 +45,7 @@ The data are the same `NHS-reviews.csv` as Lab 9. The download held it next to t
 - *The café* (opening). Six made-up reviews, no labels: coffee, service, waiting. "The staff were friendly and kind" and "Our waiter was polite and quick" share no word after cleaning (checked in the deck).
 - *A pair with no shared word* (reviews 1011 and 1607). TF-IDF cosine 0.00, LSA cosine 0.90.
 - *Eight toy reviews* ("staff friendly", "team helpful", … "call wait hold"): a real LSA with two dimensions; reviews 1 and 2 go from cosine 0 to 1. The two singular values are equal, so the picture's orientation is arbitrary; the deck flips signs so that the staff family points up.
+- *A review about both* (review 1668, "Was fine for flu jab but in general can never get through …"): dimension 2 score −0.04, beside review 1023 (a smear test, 0.00); the topic model gives it booking 36%, phoning 18%, jabs 16%.
 - *Three arrows* A (4, 1), B (8, 4), C (1, 4): distance A–B 5.00, A–C 4.24; cosine 0.98 and 0.47.
 - *One mixed review* (review 1155, "Terrible … can take 2 weeks to get a repeat prescription"): 49% topic 4 (booking), 33% topic 2 (prescriptions and the website).
 - *Ten topics* (`K = 10`, deterministic, no seed needed), our names: 1 consultations and results, 2 prescriptions and the website, 3 praise for the staff, 4 booking appointments, 5 blood tests, 6 flu and Covid jabs, 7 family and the team, 8 phoning the practice, 9 the vaccination process, 10 friendly advice. The deck checks that the top words still match these names.
@@ -56,9 +58,9 @@ Every claim on the slides about the data is checked with `stopifnot()` in the de
 2. Say why TF-IDF uses proportions, and what LSA does to a TF-IDF table (slides 7–10)
 3. Read an LSA dimension as a contrast between two sets of words (slides 11–14)
 4. Compute and interpret cosine similarity, and say what a high score does not show (slides 15–16)
-5. Fit a topic model, name its topics from their FREX words, and read a topic as a list of words and a review as a mix (slides 18–21)
-6. Read the effect of a covariate on topic prevalence (slides 22–24)
-7. Weigh the four `searchK` statistics to choose *K* (slides 25–27)
+5. Fit a topic model, name its topics from their FREX words, and read a topic as a list of words and a review as a mix (slides 18–22)
+6. Read the effect of a covariate on topic prevalence (slides 23–25)
+7. Weigh the four `searchK` statistics to choose *K* (slides 26–28)
 
 **Before class**
 
@@ -91,7 +93,7 @@ Every claim on the slides about the data is checked with `stopifnot()` in the de
 
 ## Slides
 
-30 slides. Every slide was checked at 16:9 (1200 × 675) in headless Chrome, and the picture slides at **each click state**: content stays above the footer and no labels or arrows overlap. The deck's rule: a slide never shows an answer before the room has been asked for it, and no idea is only stated. The script is in the speaker notes (press `S`). The tracker bar reads: No labels · I Rebuild the table · II Which are alike? · III Themes · Wrap-up.
+31 slides. Every slide was checked at 16:9 (1200 × 675) in headless Chrome, and the picture slides at **each click state**: content stays above the footer and no labels or arrows overlap. The deck's rule: a slide never shows an answer before the room has been asked for it, and no idea is only stated. The script is in the speaker notes (press `S`). The tracker bar reads: No labels · I Rebuild the table · II Which are alike? · III Themes · Wrap-up.
 
 - **1 Title · 2 Lab overview**
 - **3 Which reviews belong together?** six café reviews with no labels; clicks: the themes, the words boxed, "staff"/"waiter", no labels given.
@@ -99,8 +101,8 @@ Every claim on the slides about the data is checked with `stopifnot()` in the de
 - **6 Divider · 7 Counts or proportions?** · **8 No shared words, same theme** · **9 How LSA does it: words that keep company** (toy table) · **10 Latent semantic analysis, in code** · **11 A dimension is a scale** · **12 Reading a dimension** (the table)
 - **13 Your turn B** (110–167, 7 min) · **14 Answers B** names and scatter plot
 - **15 Cosine similarity: the angle, not the distance** (four steps) · **16 The most similar pair**
-- **17 Divider · 18 A review is a mix of topics** · **19 Fitting a topic model, and FREX**
-- **20 Your turn C** (6 min) · **21 Answers C** ten topics and names
-- **22 Topics that depend on a column** · **23 Which topics are more common in negative reviews?** · **24 Class discussion: read one coefficient** (MCQ)
-- **25 How many topics?** · **26 Your turn D** (4 min) · **27 Answers D**
-- **28 Summary** · **29 Further reading** · **30 Feedback**
+- **17 Divider · 18 LSA places reviews. It does not say what they are about** (the bridge) · **19 A review is a mix of topics** · **20 Fitting a topic model, and FREX**
+- **21 Your turn C** (6 min) · **22 Answers C** ten topics and names
+- **23 Topics that depend on a column** · **24 Which topics are more common in negative reviews?** · **25 Class discussion: read one coefficient** (MCQ)
+- **26 How many topics?** · **27 Your turn D** (4 min) · **28 Answers D**
+- **29 Summary** · **30 Further reading** · **31 Feedback**

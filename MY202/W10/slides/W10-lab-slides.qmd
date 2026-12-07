@@ -311,6 +311,44 @@ dim_step <- function(s) {
     geom_label(data = dim_d[mark, ], aes(label = word, colour = pole, hjust = if_else(pole == "top", 0, 1)), size = 5.4, fontface = "bold", label.size = 0.9, fill = "#FFF6DB")
 }
 
+# ---- The bridge from LSA to topics: one score cannot say "both". A real review about a flu jab AND not getting through
+i_mix <- 1668; i_none <- 1023
+theta_mix <- nhs_tm$theta[i_mix, ]
+# the slide says: the mixed review uses words from both ends and lands between the two pure reviews, close to a review
+# that uses none of the words; and the topic model gives it a clear share of both themes
+stopifnot(all(c("flu", "jab") %in% tok_pair[[i_mix]]), all(c("get", "doctor") %in% tok_pair[[i_mix]]),
+          !any(dim_d$word %in% tok_pair[[i_none]]), abs(d2[i_none]) < 0.005,
+          d2[i_mix] > d2[i_d2_bot] + 0.1, d2[i_mix] < d2[i_d2_top], abs(d2[i_mix] - d2[i_none]) < 0.05,
+          theta_mix[6] > 0.1, theta_mix[4] + theta_mix[8] > 0.4, order(-theta_mix)[1:3] %in% c(4, 6, 8))
+sc <- function(i) if (abs(d2[i]) < 0.005) "0.00" else formatC(d2[i], format = "f", digits = 2, flag = "+")
+bridge_step <- function(s) {
+  if (s == 3) {
+    d <- tibble(k = 1:10, share = theta_mix, lab = factor(topic_lab, levels = rev(topic_lab)),
+                grp = case_when(k %in% c(4, 8) ~ "through", k == 6 ~ "jab", .default = "other"))
+    return(ggplot(d, aes(share, lab, fill = grp)) + geom_col(width = 0.75) +
+      geom_text(data = filter(d, grp != "other"), aes(label = pct(share)), hjust = -0.15, size = 4.6, fontface = "bold") +
+      scale_fill_manual(values = c(through = navy, jab = red, other = "#BDBDBD"), guide = "none") +
+      scale_x_continuous(labels = scales::percent, limits = c(0, 0.5), expand = c(0, 0)) +
+      theme_slide() + theme(panel.grid.major.y = element_blank(), axis.text.y = element_text(size = 12.5, colour = "#1A1A1A"), plot.margin = margin(5, 22, 5, 5)) +
+      labs(x = "Share of the review", y = NULL, title = "3 · What we would like instead: a share for each theme"))
+  }
+  d <- tibble(i = c(i_d2_bot, i_d2_top, i_mix, i_none), x = d2[i], y = c(1, 2, -1, -1), h = c(0, 1, 1, 0),
+              lab = paste0(c("only a flu jab: ", "only phoning for an appointment: ", "jab fine, cannot get through: ", "a smear test: "), map_chr(i, sc)),
+              col = c("bot", "top", "mix", "none"), new = c(FALSE, FALSE, TRUE, TRUE))
+  if (s == 1) d <- filter(d, !new)
+  ggplot(d, aes(x, 0)) +
+    geom_hline(yintercept = 0, linewidth = 0.7) +
+    geom_segment(aes(xend = x, yend = y * 0.82, colour = col), linewidth = 0.7) +
+    geom_point(aes(colour = col), size = 4.5) +
+    geom_text(aes(y = y, label = lab, colour = col, hjust = h), size = 4.8, fontface = "bold") +
+    annotate("text", x = c(-0.25, 0.115), y = -2.6, label = c("← the jab words", "the phoning words →"), hjust = c(0, 1), size = 4.3, colour = "#6B6B6B") +
+    scale_colour_manual(values = c(top = navy, bot = red, mix = "#1A1A1A", none = "#6B6B6B"), guide = "none") +
+    scale_x_continuous(limits = c(-0.25, 0.115)) + coord_cartesian(ylim = c(-2.8, 2.6)) +
+    theme_slide() + theme(panel.grid.major.y = element_blank(), panel.grid.minor = element_blank(), axis.text.y = element_blank()) +
+    labs(x = "A review's score on dimension 2", y = NULL,
+         title = c("1 · Dimension 2 tells these two reviews apart", "2 · A review about both lands in the middle")[s])
+}
+
 # ---- A review as a mix: each word of the example review, coloured by the topic it most likely came from
 ex_tok <- as.list(tokens(nhs_reviews$review_text[ex]))[[1]]
 ex_top <- map_int(ex_tok, \(w) { w <- tolower(w); if (w %in% nhs_tm$vocab) which.max(theta_ex * beta[, w]) else NA_integer_ })
@@ -504,8 +542,8 @@ k_plot <- function() {
 | | Setup, and a first look: reviews with no label | lines 11–64 | together | 7 min |
 | I | **Rebuild the table**: last week's document-feature matrix | lines 55–80 | your turn | 8 min |
 | II | **Which reviews are alike?** TF-IDF, latent semantic analysis, cosine similarity | lines 82–249 | concept → run together → your turn | 34 min |
-| III | **What are the themes?** Structural topic models, and how many topics | lines 251–370 | concept → run together → your turn | 36 min |
-| | Wrap-up | | | 4 min |
+| III | **What are the themes?** Structural topic models, and how many topics | lines 251–370 | concept → run together → your turn | 38 min |
+| | Wrap-up | | | 3 min |
 :::
 
 ::: {.source-note}
@@ -513,7 +551,7 @@ Last week we **predicted a label** (positive or negative) from the words. Today 
 :::
 
 ::: {.notes}
-Timing (90 minutes): 89 planned, 1 spare. Setup 3, opening slide 4; Part I 8 (your turn A 5 + answers 3); Part II 34 (proportions 3, no shared words 2, how LSA does it 3, LSA in code 3, a dimension is a scale 3, loadings table 2, your turn B 7 + answers 4, cosine 3, most similar pair 4); Part III 36 (a review is a mix of topics 4, fit and FREX 4, your turn C 6 + answers 3, prevalence 3, effects plot 4, MCQ 2, how many topics 3, your turn D 4 + answers 3); wrap-up 3, feedback 1. Checkpoints: your turn A starts by 0:07, Part II by 0:15, your turn B by 0:31, Part III by 0:49, your turn C by 0:57, how many topics by 1:15. If behind, skip in this order: the MCQ (2), the proportions slide (3: say its one sentence on the LSA slide), the how-many-topics concept slide (3: go straight to the plot), then cut your turns B and C by 2 minutes each. Do not cut the three picture slides of Part II (how LSA does it, a dimension is a scale, cosine): the exercises depend on them.
+Timing (90 minutes): 90 planned, no spare. Setup 3, opening slide 4; Part I 8 (your turn A 5 + answers 3); Part II 34 (proportions 3, no shared words 2, how LSA does it 3, LSA in code 3, a dimension is a scale 3, loadings table 2, your turn B 7 + answers 4, cosine 3, most similar pair 4); Part III 38 (LSA places reviews 3, a review is a mix of topics 3, fit and FREX 4, your turn C 6 + answers 3, prevalence 3, effects plot 4, MCQ 2, how many topics 3, your turn D 4 + answers 3); wrap-up 2, feedback 1. Checkpoints: your turn A starts by 0:07, Part II by 0:15, your turn B by 0:31, Part III by 0:49, your turn C by 0:59, how many topics by 1:17. If behind, skip in this order: the MCQ (2), the bridge slide "LSA places reviews" (3: say its one sentence), the proportions slide (3: say its one sentence on the LSA slide), the how-many-topics concept slide (3: go straight to the plot), then cut your turns B and C by 2 minutes each. Do not cut the three picture slides of Part II (how LSA does it, a dimension is a scale, cosine): the exercises depend on them.
 
 - Open the Week 10 student workbook on Nuvolos and run the library chunk (lines 39–53) now. `quanteda.textmodels`, `stm` and `tidystm` are new: if any fails to load, say so now. `tidystm` is not on CRAN, it comes from GitHub (lines 30–35).
 - The notebook's title still says "Week 08 – Student Solutions". Ignore it.
@@ -1312,6 +1350,84 @@ Part III
 
 Structural topic models · and how many topics
 
+## LSA places reviews. It does not say what they are about
+
+```{=html}
+<div class="tracker"><span class="done">No labels</span><span class="done">I · Rebuild the table</span><span class="done">II · Which are alike?</span><span class="on">III · Themes</span><span>Wrap-up</span></div>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="42%"}
+```{=html}
+<p class="quote"><small>Review `r i_mix`</small>“`r esc(nhs_reviews$review_text[i_mix])`”</p>
+```
+
+::: {.ask style="font-size:0.72em"}
+This review is about both. Where on the scale should it land?
+:::
+
+::: {.fragment fragment-index=1}
+```{=html}
+<div class="calc sm">
+  <div class="hl"><span class="cl">One number</span><span class="cx">`r sc(i_mix)` <small>two themes pull opposite ways</small></span></div>
+  <div><span class="cl">Its neighbour</span><span class="cx">`r sc(i_none)` <small>a review about neither</small></span></div>
+</div>
+```
+:::
+
+::: {.fragment fragment-index=2}
+::: {.card .compact .dark}
+[Wanted: a share for each theme]{.ct}
+One list of words per theme, not two ends. Shares from 0 to 100%. That is a **topic model**.
+:::
+:::
+:::
+
+::: {.column width="58%"}
+::: {.r-stack}
+```{r}
+#| echo: false
+#| fig-width: 6.4
+#| fig-height: 4.2
+bridge_step(1)
+```
+
+::: {.fragment fragment-index=1}
+```{r}
+#| echo: false
+#| fig-width: 6.4
+#| fig-height: 4.2
+bridge_step(2)
+```
+:::
+
+::: {.fragment fragment-index=2}
+```{r}
+#| echo: false
+#| fig-width: 6.4
+#| fig-height: 4.2
+bridge_step(3)
+```
+:::
+
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 3 minutes. The bridge from Part II to Part III: what LSA was for, where it stops, and what we want instead.
+
+- What LSA was for: putting like next to like. On dimension 2 the review that is only about phoning sits at one end and the one that is only about a flu jab at the other (the two reviews from "A dimension is a scale"). For comparing reviews that is all we needed.
+- Now a different question: what is a review **about**, and how much? Read the review on the left: the flu jab was fine, but they can never get through. Both ends of the scale. Ask where it should land.
+- Click: at `r sc(i_mix)`. The jab words pull one way, the phoning words the other, and one number has to settle somewhere in between. Its neighbour at `r sc(i_none)` is a review about a smear test that uses none of these words. The score cannot tell "both" from "neither". And a score has no unit: `r sc(i_mix)` of what?
+- Other dimensions hold more of the story, but each is again a contrast with two ends and a sign, so the reading does not get easier.
+- Click: what we would like to be able to say: this much of the review is about getting through (booking `r pct(theta_mix[4])`, phoning `r pct(theta_mix[8])`), this much about jabs (`r pct(theta_mix[6])`). A number per theme, never negative, adding up to 100%. These bars are from the model we fit next.
+- A topic model is not LSA with a different output: it starts again from the count table and fits a model of how the words of a review come about. The next slide shows what it gives you.
+- If behind, say this slide in one sentence: "an LSA dimension is a contrast, so one score cannot say a review is about both; a topic model gives a share per theme".
+:::
+
 ## A review is a mix of topics
 
 ```{=html}
@@ -1369,7 +1485,7 @@ mix_plot()
 ::::
 
 ::: {.notes}
-Timing: 4 minutes. Not code yet: what a topic model gives you, on one real review.
+Timing: 3 minutes. Not code yet: what a topic model gives you, on one real review.
 
 - Ask what the review is about. People say: appointments, and also prescriptions and the online system.
 - Click: every word is coloured by the topic the fitted model thinks it most likely came from. Blue: weeks, get, impossible, appointment. Brown: repeat, prescription, respond, patients, complaints. Grey words are stopwords or were trimmed, so the model never saw them. The room's two themes are two colours.
@@ -1943,7 +2059,7 @@ Timing: 3 minutes. The notebook plot, with 5 values of *K* (4, 8, 12, 16, 20). T
 **Question:** a practice wants to know why patients are unhappy. What would you do with these tools, and what would you check before telling them?
 
 ::: {.notes}
-Wrap-up, 3 minutes.
+Wrap-up, 2 minutes.
 
 - Recap in three sentences. The three cards are the three blocks of the lab.
 - Exit question: the unsupervised answer is: fit a topic model, name the topics, and estimate which are more common in negative reviews. Last session's keyness plot says nearly the same. Checks: whether the topics can be read, whether the choice of *K* changes the answer, and reading a few reviews from the top topics, so the story is not only the model's. Caution that the reviews are a self-selected sample.
