@@ -1255,6 +1255,70 @@ Wrap-up, 2 minutes.
 - This is the last lab of MY202A. At the start of term we loaded a table; today they planned a project on data they had not seen before. Thank them.
 :::
 
+## Where to find datasets
+
+```{=html}
+<div class="tracker"><span class="done">I · Meet the data</span><span class="done">II · Question</span><span class="done">III · Methods</span><span class="done">IV · Two weeks</span><span class="on">Wrap-up</span></div>
+```
+
+::: {.ask style="font-size:0.72em"}
+Next time nobody hands you the data. Where would you look first?
+:::
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="33.3%"}
+::: {.fragment fragment-index=1}
+[![](images/worldbank-microdata.png){fig-alt="World Bank Microdata Library catalogue page with a search box and 7,221 studies" style="border:1.5px solid #C4C4C4;border-radius:8px;margin:0;width:100%"}](https://microdata.worldbank.org/index.php/catalog)
+
+::: {.card .compact .line}
+[[World Bank Microdata](https://microdata.worldbank.org/index.php/catalog)]{.ct}
+**Surveys and censuses**: people, households, firms. Over 7,000 studies, with documentation. Some need a login or a request.
+:::
+:::
+:::
+
+::: {.column width="33.3%"}
+::: {.fragment fragment-index=2}
+[![](images/huggingface-datasets.png){fig-alt="Hugging Face datasets page with filters for modality, size and format" style="border:1.5px solid #C4C4C4;border-radius:8px;margin:0;width:100%"}](https://huggingface.co/datasets)
+
+::: {.card .compact .line}
+[[Hugging Face](https://huggingface.co/datasets)]{.ct}
+**Text, images, audio** and tables. Over a million datasets. Filter by type, size and language, and preview many online.
+:::
+:::
+:::
+
+::: {.column width="33.3%"}
+::: {.fragment fragment-index=3}
+[![](images/kaggle-datasets.png){fig-alt="Kaggle datasets page with a search box and topic filters" style="border:1.5px solid #C4C4C4;border-radius:8px;margin:0;width:100%"}](https://www.kaggle.com/datasets)
+
+::: {.card .compact .line}
+[[Kaggle](https://www.kaggle.com/datasets)]{.ct}
+**Ready-made tables**, often CSV, on almost any topic. Good for practice. Anyone can upload, so trace the original source.
+:::
+:::
+:::
+
+::::
+
+::: {.fragment fragment-index=4}
+::: {.source-note}
+**Before you download, ask:** who collected it, who is missing, and does the licence allow your use?
+:::
+:::
+
+::: {.notes}
+Timing: 1 to 2 minutes. Not in the 90-minute plan: take it from the sharing, or leave the slide up for people to read after class.
+
+- Take one or two answers to the question first, then click through the three sites. The pictures and names are links.
+- World Bank: start here for social science questions. Access differs by study. Some files download directly, some need a registered account or an approved request, and some sit on another site.
+- Hugging Face: read the dataset card first. It should say where the data come from. Many sets are csv or parquet files.
+- Kaggle: you need a free account to download. Many uploads are copies of a dataset from elsewhere; find and cite the original.
+- Last click: the same checks as with LIAR today. Where do the rows come from, and who chose them?
+- Screenshots taken on 10 December 2026. The counts change.
+:::
+
 ## Further reading {.closing}
 
 - [Wang (2017), "Liar, Liar Pants on Fire"](https://sites.cs.ucsb.edu/~william/papers/acl2017.pdf): today's paper, five pages.
