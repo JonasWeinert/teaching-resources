@@ -1,0 +1,1288 @@
+---
+title: "From data to question: plan your own project"
+subtitle: "MY202 · Lab 11"
+author: "Jonas Weinert"
+institute:
+  - "Department of Methodology"
+  - "London School of Economics and Political Science"
+date: today
+date-format: "D MMMM YYYY"
+footer: "MY202 · Lab 11 · From data to question"
+
+logos:
+  - "../../_extensions/lse/lse-logo.svg"
+
+format:
+  lse-revealjs:
+    embed-resources: true
+    fragments: true
+
+execute:
+  echo: true
+  message: false
+  warning: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+# The line numbers on the slides refer to the roadmap, my202-11-lab-roadmap.qmd. The data sit next to it in
+# W11/notebooksanddata/data (git-ignored). Every number about LIAR is computed here, except the paper's accuracies.
+library("ranger")
+library("tidyverse")
+knitr::opts_knit$set(root.dir = "../notebooksanddata")
+
+theme_slide <- function() {
+  theme_minimal(base_size = 15) +
+    theme(panel.grid.minor = element_blank(), legend.position = "bottom",
+          plot.title = element_text(size = 13.5, face = "bold"), plot.title.position = "plot")
+}
+red <- "#E2001A"; grey <- "#6B6B6B"; light <- "#BDBDBD"; navy <- "#1F4E79"
+pct <- function(x, d = 0) paste0(formatC(100 * x, format = "f", digits = d), "%")
+big <- function(x) format(round(x), big.mark = ",")
+```
+
+```{r}
+#| label: data
+#| include: false
+# ---- Loading, as in the roadmap (lines 46–80)
+liar_cols <- c("id", "label", "statement", "subjects", "speaker", "speaker_job", "state_info", "party", "barely_true_counts", "false_counts",
+               "half_true_counts", "mostly_true_counts", "pants_on_fire_counts", "context")
+label_levels <- c("pants-fire", "false", "barely-true", "half-true", "mostly-true", "true")
+read_liar <- function(part) {
+  read_tsv(paste0("data/liar-", part, ".tsv"), col_names = liar_cols, quote = "",
+           col_types = cols(.default = col_character(), barely_true_counts = col_double(), false_counts = col_double(),
+                            half_true_counts = col_double(), mostly_true_counts = col_double(), pants_on_fire_counts = col_double())) |>
+    mutate(label = factor(label, levels = label_levels))
+}
+liar_train <- read_liar("train"); liar_test <- read_liar("test")
+stopifnot(nrow(liar_train) == 10269, nrow(liar_test) == 1283, !anyNA(liar_train$label), n_distinct(liar_train$id) == nrow(liar_train))
+
+# ---- The four statements of the opening, and the row taken apart on slide 4
+row_of <- function(i) { r <- filter(liar_train, id == paste0(i, ".json")); stopifnot(nrow(r) == 1); r }
+stopifnot(row_of(2812)$label == "false", row_of(2140)$label == "true", row_of(3820)$label == "pants-fire", row_of(8645)$label == "half-true",
+          row_of(2140)$speaker == "dave-aronberg", row_of(2140)$speaker_job == "state senator", row_of(2140)$state_info == "Florida",
+          row_of(2140)$barely_true_counts == 1, row_of(2140)$half_true_counts == 1)
+
+# ---- What is in the training data
+lab_share <- prop.table(table(liar_train$label))
+base6 <- mean(liar_test$label == names(which.max(lab_share)))       # guess the commonest training label, scored on the test set
+half <- function(x) if_else(as.integer(x) <= 3, "more false", "more true")
+base2 <- mean(half(liar_test$label) == names(which.max(table(half(liar_train$label)))))
+stopifnot(names(which.max(lab_share)) == "half-true", abs(base6 - 0.208) < 0.001, base2 > 0.55, base2 < 0.58)
+spk <- count(liar_train, speaker, sort = TRUE)
+once <- mean(spk$n == 1)
+test_seen <- mean(liar_test$speaker %in% liar_train$speaker)
+no_job <- mean(is.na(liar_train$speaker_job))
+n_flip <- sum(str_detect(liar_train$statement, "^\"?On "))          # position changes, not claims
+stopifnot(once > 0.6, spk$n[1] == 493, test_seen > 0.8, n_flip > 100)
+
+# ---- Chain emails
+chain <- filter(liar_train, speaker == "chain-email")
+chain_false <- mean(chain$label %in% c("pants-fire", "false"))
+stopifnot(nrow(chain) == 142, round(100 * chain_false) == 82)
+
+# ---- The history columns contain the answer. A forest that sees only the five counts: no words, no speaker, no party.
+cnt <- c("barely_true_counts", "false_counts", "half_true_counts", "mostly_true_counts", "pants_on_fire_counts")
+nfl <- row_of(2907); stopifnot(nfl$label == "false", nfl$false_counts == 1, rowSums(nfl[cnt]) == 1)
+minus_own <- function(d) mutate(d, barely_true_counts = barely_true_counts - (label == "barely-true"), false_counts = false_counts - (label == "false"),
+                                half_true_counts = half_true_counts - (label == "half-true"), mostly_true_counts = mostly_true_counts - (label == "mostly-true"),
+                                pants_on_fire_counts = pants_on_fire_counts - (label == "pants-fire"))
+hist_acc <- function(tr, te) {
+  m <- ranger(reformulate(cnt, "label"), data = tr, seed = 1)
+  mean(predict(m, te)$predictions == te$label)
+}
+acc_hist <- hist_acc(liar_train, liar_test)
+acc_minus <- hist_acc(minus_own(liar_train), minus_own(liar_test))
+stopifnot(acc_hist > 0.37, acc_hist < 0.44, acc_minus > 0.62, acc_minus < 0.72)
+# the explanation in the notes: after subtracting, every label of the most frequent speaker has its own combination of counts
+top_rows <- liar_train |> filter(speaker == spk$speaker[1]) |> minus_own() |> distinct(label, pick(all_of(cnt)))
+stopifnot(nrow(distinct(top_rows, pick(all_of(cnt)))) == 6, nrow(top_rows) == 6)
+```
+
+```{r}
+#| label: visuals
+#| include: false
+# ---- The paper's Table 2, test set accuracy (Wang 2017)
+paper <- tibble(model = c("Always guess the commonest label", "Logistic regression, words only", "SVM, words only", "Neural network (CNN), words only", "Neural network, words + all columns"),
+                acc = c(0.208, 0.247, 0.255, 0.270, 0.274))
+paper_plot <- function() {
+  paper |> mutate(model = fct_rev(fct_inorder(model)), base = row_number() == 1) |>
+    ggplot(aes(acc, model)) +
+    geom_col(aes(fill = base), width = 0.62, show.legend = FALSE) +
+    geom_vline(xintercept = 0.208, linetype = "dashed", colour = "black") +
+    geom_text(aes(label = pct(acc, 1)), hjust = -0.12, size = 5, fontface = "bold") +
+    scale_fill_manual(values = c(`TRUE` = light, `FALSE` = navy)) +
+    scale_x_continuous(limits = c(0, 1), labels = scales::percent, expand = c(0, 0)) +
+    scale_y_discrete(labels = \(x) str_wrap(x, 22)) +
+    theme_slide() + theme(panel.grid.major.y = element_blank(), axis.text.y = element_text(size = 12.5, colour = "#1A1A1A", lineheight = 0.9), plot.margin = margin(5, 22, 5, 5)) +
+    labs(x = "Correct on the test set, six labels", y = NULL, title = "Better than guessing, by 4 to 7 percentage points")
+}
+
+# ---- Who speaks
+speaker_plot <- function() {
+  spk |> mutate(times = cut(n, c(0, 1, 5, 20, 100, Inf), labels = c("once", "2 to 5 times", "6 to 20 times", "21 to 100 times", "over 100 times"))) |>
+    summarise(speakers = n(), statements = sum(n), .by = times) |>
+    mutate(Speakers = speakers / sum(speakers), Statements = statements / sum(statements)) |>
+    select(times, Speakers, Statements) |> pivot_longer(-times) |>
+    ggplot(aes(value, fct_rev(times), fill = name)) +
+    geom_col(width = 0.7, show.legend = FALSE) +
+    geom_text(aes(label = if_else(value < 0.01, "under 1%", pct(value))), hjust = -0.15, size = 4.6, fontface = "bold") +
+    facet_wrap(~ name, labeller = as_labeller(c(Speakers = "Share of speakers", Statements = "Share of statements"))) +
+    scale_fill_manual(values = c(Speakers = grey, Statements = navy)) +
+    scale_x_continuous(limits = c(0, 0.85), expand = c(0, 0)) +
+    theme_slide() + theme(panel.grid = element_blank(), axis.text.x = element_blank(), axis.text.y = element_text(size = 13, colour = "#1A1A1A"),
+                          strip.text = element_text(size = 13, face = "bold", hjust = 0)) +
+    labs(x = NULL, y = NULL, title = "2 · How often does a speaker appear?")
+}
+
+# ---- Six labels or two, and what guessing gets you
+label_plot <- function(s = 1, title = NULL) {
+  d <- tibble(label = factor(label_levels, levels = label_levels), p = as.numeric(lab_share[label_levels]))
+  if (s <= 2) {
+    d$fill <- if_else(s == 2 & d$label == "half-true", "hot", "plain")
+    p <- ggplot(d, aes(label, p, fill = fill)) + geom_col(width = 0.75) + geom_text(aes(label = pct(p)), vjust = -0.5, size = 5, fontface = "bold")
+  } else {
+    d <- d |> mutate(side = factor(half(label), levels = c("more false", "more true"))) |> arrange(side, label)
+    tot <- summarise(d, p = sum(p), .by = side)
+    p <- ggplot(d, aes(side, p)) +
+      geom_col(aes(fill = if_else(side == "more true", "hot", "plain"), group = label), width = 0.6, colour = "white", linewidth = 1) +
+      geom_text(aes(label = label, group = label), position = position_stack(vjust = 0.5), colour = "white", size = 4.6, fontface = "bold") +
+      geom_text(data = tot, aes(label = pct(p)), vjust = -0.5, size = 5.4, fontface = "bold")
+  }
+  p + scale_fill_manual(values = c(plain = grey, hot = navy), guide = "none") +
+    scale_y_continuous(limits = c(0, if (s <= 2) 0.25 else 0.65), labels = scales::percent, expand = c(0, 0)) +
+    theme_slide() + theme(panel.grid.major.x = element_blank(), axis.text.x = element_text(size = 13, colour = "#1A1A1A")) +
+    labs(x = NULL, y = "Share of the training set", title = title)
+}
+
+# ---- The history columns
+leak_step <- function(s) {
+  d <- tibble(model = c("Always guess the commonest label", "The paper's best model", "Only the five counts", "Only the counts, own rating subtracted"),
+              acc = c(0.208, 0.274, acc_hist, acc_minus), kind = c("base", "paper", "leak", "leak"), step = c(1, 1, 1, 2)) |>
+    mutate(model = fct_rev(fct_inorder(model)), shown = step <= s)
+  ggplot(d, aes(if_else(shown, acc, 0), model, fill = kind)) +
+    geom_col(width = 0.62, show.legend = FALSE) +
+    geom_text(aes(label = if_else(shown, pct(acc), "")), hjust = -0.15, size = 5.2, fontface = "bold") +
+    scale_fill_manual(values = c(base = light, paper = navy, leak = red)) +
+    scale_x_continuous(limits = c(0, 1), labels = scales::percent, expand = c(0, 0)) +
+    scale_y_discrete(labels = \(x) if_else(x %in% d$model[d$shown], str_wrap(x, 22), "")) +
+    theme_slide() + theme(panel.grid.major.y = element_blank(), axis.text.y = element_text(size = 12.5, colour = "#1A1A1A", lineheight = 0.9), plot.margin = margin(5, 22, 5, 5)) +
+    labs(x = "Correct on the test set, six labels", y = NULL, title = "The red models never read the statement")
+}
+
+# ---- A sample that was picked (made up): 400 chain emails, 30% of them false; 25 get checked, 20 of those are false
+set.seed(11)
+dots <- expand_grid(y = 1:16, x = 1:25) |> mutate(false = row_number() %in% sample(400, 120))
+pick_f <- sample(which(dots$false), 20); pick_t <- sample(which(!dots$false), 5)
+dots <- mutate(dots, checked = row_number() %in% c(pick_f, pick_t))
+stopifnot(mean(dots$false) == 0.3, sum(dots$checked) == 25, mean(dots$false[dots$checked]) == 0.8)
+pick_step <- function(s) {
+  if (s == 1) {
+    return(chain |> count(label, .drop = FALSE) |> mutate(p = n / sum(n), f = as.integer(label) <= 2) |>
+      ggplot(aes(label, p, fill = f)) + geom_col(width = 0.75, show.legend = FALSE) +
+      geom_text(aes(label = pct(p)), vjust = -0.5, size = 5, fontface = "bold") +
+      scale_fill_manual(values = c(`TRUE` = red, `FALSE` = light)) +
+      scale_y_continuous(limits = c(0, 0.68), expand = c(0, 0), labels = scales::percent) +
+      theme_slide() + theme(panel.grid.major.x = element_blank(), axis.text.x = element_text(size = 12.5, colour = "#1A1A1A")) +
+      labs(x = NULL, y = NULL, title = paste0("1 · The ", nrow(chain), " chain emails in the training data")))
+  }
+  p <- ggplot(dots, aes(x, y)) +
+    geom_point(aes(colour = false, alpha = if (s == 2) TRUE else checked), size = 4.2, show.legend = FALSE) +
+    scale_colour_manual(values = c(`TRUE` = red, `FALSE` = "#8FA9C2")) + scale_alpha_manual(values = c(`TRUE` = 1, `FALSE` = 0.18)) +
+    coord_fixed() + theme_void(base_size = 15) + theme(plot.title = element_text(size = 13.5, face = "bold", margin = margin(0, 0, 8, 0)), plot.title.position = "plot") +
+    labs(title = c("2 · Made up: 400 emails, red is false. 30% are red", "3 · Someone picks 25 doubtful ones to check. 80% are red")[s - 1])
+  if (s == 3) p <- p + geom_point(data = filter(dots, checked), shape = 21, size = 6.4, stroke = 1.1, colour = "black")
+  p
+}
+
+# ---- Two plans for ten working days, and one thing that takes two days longer
+plan_step <- function(s) {
+  mk <- function(plan, task, from, to, kind) tibble(plan, task, from, to, kind)
+  a0 <- bind_rows(mk("Plan 1: the big model first", "Read and clean the data", 0, 3, "prep"), mk("Plan 1: the big model first", "The big model", 3, 9, "model"),
+                  mk("Plan 1: the big model first", "Write up", 9, 10, "write"))
+  a1 <- bind_rows(a0[1, ], mk("Plan 1: the big model first", "The big model", 3, 9, "model"), mk("Plan 1: the big model first", "The big model", 9, 11, "late"),
+                  mk("Plan 1: the big model first", "Write up", 11, 12, "lost"))
+  b <- bind_rows(mk("Plan 2: a small finished version first", "Clean and explore", 0, 3, "prep"), mk("Plan 2: a small finished version first", "Simple model, evaluated", 3, 5, "model"),
+                 mk("Plan 2: a small finished version first", "First full draft", 5, 6, "write"), mk("Plan 2: a small finished version first", "One improvement", 6, 8, "model"),
+                 mk("Plan 2: a small finished version first", "Finish the write-up", 8, 10, "write"))
+  d <- list(a0, a1, bind_rows(a1, b))[[s]]
+  lv <- c("Read and clean the data", "The big model", "Write up", "Clean and explore", "Simple model, evaluated", "First full draft", "One improvement", "Finish the write-up")
+  plans <- c("Plan 1: the big model first", "Plan 2: a small finished version first")
+  d <- mutate(d, task = factor(task, levels = rev(lv)), plan = factor(plan, levels = plans))
+  # invisible rows keep both panels in place from the first click
+  all_rows <- tibble(task = factor(lv, levels = rev(lv)), plan = factor(plans[c(1, 1, 1, 2, 2, 2, 2, 2)], levels = plans), from = 0)
+  shown <- unique(as.character(d$task))
+  p <- ggplot(d) +
+    geom_blank(data = all_rows, aes(x = from, y = task)) +
+    geom_vline(data = tibble(x = 10, plan = factor(plans[if (s == 3) 1:2 else 1], levels = plans)), aes(xintercept = x), linewidth = 1, colour = "black") +
+    geom_segment(aes(x = from, xend = to, y = task, yend = task, colour = kind), linewidth = 8.5) +
+    scale_colour_manual(values = c(prep = grey, model = navy, write = "#1D7A46", late = red, lost = "#F28A94"), guide = "none") +
+    scale_x_continuous(limits = c(0, 12.2), breaks = c(2, 4, 6, 8, 10), expand = c(0, 0)) +
+    scale_y_discrete(labels = \(x) if_else(x %in% shown, x, "")) +
+    facet_wrap(~ plan, ncol = 1, scales = "free_y", space = "free_y", labeller = as_labeller(\(x) if_else(x == plans[2] & s < 3, " ", x))) +
+    theme_slide() + theme(panel.grid.major.y = element_blank(), axis.text.y = element_text(size = 13, colour = "#1A1A1A"),
+                          strip.text = element_text(size = 14, face = "bold", hjust = 0)) +
+    labs(x = "Working day (deadline: end of day 10)", y = NULL)
+  if (s >= 2) p <- p + geom_text(data = tibble(x = 8.8, y = "The big model", plan = factor(plans[1], levels = plans)), aes(x, y), label = "2 days late", hjust = 1, size = 4.4, colour = "white", fontface = "bold")
+  if (s == 3) p <- p + geom_text(data = tibble(x = 6.15, y = "First full draft", plan = factor(plans[2], levels = plans)), aes(x, y), label = "can be handed in", hjust = 0, size = 4.4, colour = "#1D7A46", fontface = "bold")
+  p
+}
+```
+
+## Lab overview
+
+```{=html}
+<style>
+.st { background: #fff; text-align: left; }
+.st-row { display: grid; grid-template-columns: 1fr 13.5em 6.5em; gap: 14px; align-items: center; padding: 11px 0; border-bottom: 1px solid #E0E0E0; font-size: 0.66em; line-height: 1.35; min-height: 56px; }
+.st-row .who { font-size: 0.84em; color: #555; line-height: 1.3; }
+.st-row .rt { text-align: center; font-family: "Montserrat", sans-serif; font-weight: 700; font-size: 0.8em; color: #fff; border-radius: 6px; padding: 4px 0; }
+.rt.f { background: #E2001A; } .rt.h { background: #6B6B6B; } .rt.t { background: #1F4E79; } .rt.p { background: #8C0014; }
+.rowcard { display: grid; gap: 8px; text-align: left; }
+.rowcard > div { display: grid; grid-template-columns: 8.6em 1fr; gap: 14px; align-items: center; border: 1.5px solid #C4C4C4; border-radius: 8px; padding: 8px 14px; font-size: 0.6em; line-height: 1.35; background: #fff; color: #1A1A1A; }
+.rowcard b { font-family: "Montserrat", sans-serif; color: #1F4E79; }
+.rowcard small { display: block; color: #6B6B6B; font-size: 0.84em; }
+.rowcard > div.ans { background: #EAF1F8; border-color: #1F4E79; }
+.counts { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 0.3em 0 0.5em; }
+.counts div { border: 2px solid #C4C4C4; border-radius: 8px; text-align: center; padding: 5px 2px; font-size: 0.5em; line-height: 1.2; color: #1A1A1A; }
+.counts div b { display: block; font-family: "Montserrat", sans-serif; font-size: 1.7em; }
+.counts div.one { border-color: #1A1A1A; background: #FFF6DB; }
+.reveal table.plan-t { border-collapse: collapse; font-size: 0.6em; width: 100%; margin: 0; }
+.reveal table.plan-t th { font-family: "Montserrat", sans-serif; font-weight: 700; padding: 6px 10px; border-bottom: 2px solid #1A1A1A; text-align: left; vertical-align: bottom; line-height: 1.25; }
+.reveal table.plan-t td { padding: 8px 10px; border-bottom: 1px solid #DDD; text-align: left; line-height: 1.3; vertical-align: middle; }
+.reveal table.plan-t td.k { font-family: "Montserrat", sans-serif; font-weight: 700; color: #1F4E79; white-space: nowrap; }
+.reveal table.plan-t .yes { color: #1D7A46; font-weight: 700; } .reveal table.plan-t .no { color: #E2001A; font-weight: 700; }
+.reveal table.plan-t.tests td:first-child { width: 37%; font-weight: 700; } .reveal table.plan-t.tests td { height: 2.9em; }
+.mp { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; font-size: 0.58em; line-height: 1.3; text-align: center; }
+.mp > div { border-radius: 10px; padding: 9px 10px; color: #1A1A1A; }
+.mp .q { border: 2px solid #8C0014; font-family: "Montserrat", sans-serif; font-weight: 700; background: #fff; }
+.mp .br { background: #1F4E79; color: #fff; font-family: "Montserrat", sans-serif; font-weight: 700; }
+.mp .br.n { background: #6B6B6B; }
+.mp .lf { background: #F4F4F4; } .mp .lf b { display: block; font-family: "Montserrat", sans-serif; margin-bottom: 3px; }
+.mp .lf small { display: block; color: #555; margin-top: 4px; font-size: 0.9em; }
+.mp .wide { background: #FFF6DB; text-align: left; padding: 10px 16px; }
+.reveal .yt .tasks > p:not(:first-child) { font-size: 0.7em; line-height: 1.35; margin: 0 0 0.5em; }
+.reveal table.plan-t.term { font-size: 0.7em; }
+.frames { display: grid; gap: 10px; }
+.frames p { margin: 0; background: #F4F4F4; border-radius: 8px; padding: 11px 16px; font-size: 0.68em; line-height: 1.4; color: #1A1A1A; text-align: left; }
+.frames p b { font-family: "Montserrat", sans-serif; color: #1F4E79; }
+</style>
+```
+
+::: {.small-table}
+| Part | Topic | Roadmap | Mode | Time |
+|----|----------------------------------|-----------|----------------|------|
+| I | **Meet the data**: 12,836 fact-checked statements, and the paper behind them | lines 16–109 | read, then explore in groups | 35 min |
+| II | **What could we ask?** | line 115 | concept → your turn | 15 min |
+| III | **How would we answer it?** | line 116 | concept → your turn | 17 min |
+| IV | **What fits in two weeks?** | line 117 | concept → your turn | 8 min |
+| | Share with the class, wrap-up | lines 119–127 | groups | 13 min |
+:::
+
+::: {.source-note}
+Until now you were given the data **and** the question. Today you only get the data. By the end your group has one question, the methods to answer it and a two-week plan. No finished model needed.
+:::
+
+::: {.notes}
+Timing (90 minutes): 90 planned, no spare. Overview 2; opening 5; one row 3; your turn A (paper) 7 + answers 4; your turn B (explore) 8 + answers 4; history columns 4 [0:37]. Part II: chain emails 3, three tests 4, your turn C 8 [0:52]. Part III: the term in seven questions 4, which method 3, compared with what 3, your turn D 7 [1:09]. Part IV: two plans 3, your turn E 5 [1:17]. Share 10, summary 2, feedback 1.
+
+Checkpoints: your turn B starts by 0:21, Part II by 0:37, Part III by 0:52, Part IV by 1:09, sharing by 1:17. If behind, skip in this order: "One row of LIAR" (3), "The term in seven questions" (4), "Compared with what?" (3: say its one sentence), then cut your turn B by 2. Do not cut the sharing.
+
+- Get people into groups of 3 to 5 now, with their table. They stay together all lab.
+- Download the data before anything else if it is not on Nuvolos yet: the link is at roadmap line 20. Three `.tsv` files go into `data/`.
+- The statements are by real US politicians. The lab is about what data can and cannot show, not about who is right. Keep bringing it back to that.
+:::
+
+## Would you believe it?
+
+```{=html}
+<div class="tracker"><span class="on">I · Meet the data</span><span>II · Question</span><span>III · Methods</span><span>IV · Two weeks</span><span>Share</span></div>
+```
+
+::: {.ask style="font-size:0.78em"}
+Four real statements. Hands up for each: true or false?
+:::
+
+```{=html}
+<div class="st">
+  <div class="st-row"><span>Portland Community College serves more students than all of the state's universities combined.</span><span class="who fragment" data-fragment-index="1">the college, on its own website</span><span class="rt f fragment" data-fragment-index="2">false</span></div>
+  <div class="st-row"><span>There are more pain clinics in Broward County than there are McDonald's in Broward County.</span><span class="who fragment" data-fragment-index="1">a state senator, to an editorial board</span><span class="rt t fragment" data-fragment-index="2">true</span></div>
+  <div class="st-row"><span>Members of Congress receive full pay retirement after serving one term.</span><span class="who fragment" data-fragment-index="1">a chain email</span><span class="rt p fragment" data-fragment-index="2">pants on fire</span></div>
+  <div class="st-row"><span>Defensive medicine costs Georgia up to $14 billion a year.</span><span class="who fragment" data-fragment-index="1">a campaign group, on its website</span><span class="rt h fragment" data-fragment-index="2">half true</span></div>
+</div>
+```
+
+::: {.fragment fragment-index=3}
+::: {.ask style="font-size:0.78em;margin-top:0.7em"}
+What did you use to decide? Which of that could a model use?
+:::
+:::
+
+::: {.fragment fragment-index=4}
+::: {.card .compact .dark}
+[The words, the speaker, and what you know about the world]{.ct}
+The data has the first two. It does not have the third: no clinic counts, no pension rules.
+:::
+:::
+
+::: {.notes}
+Timing: 5 minutes. Four clicks. Nobody should see a rating before the room has voted.
+
+- Read each statement and take a show of hands, true or false. Do not comment yet.
+- Click: who said it. Does anyone change their vote? Usually the chain email moves people. That is information about the source, not about the claim.
+- Click: the ratings, by the fact-checkers of PolitiFact. There are six of them, from "pants on fire" to "true". The pain clinics are the surprise.
+- Click: ask how they decided. Collect answers: it sounds exaggerated; I do not trust chain emails; I know something about pensions.
+- Click: sort the answers into three. The words are in the data, the speaker is in the data, outside knowledge is not. A model trained on this table can learn what false statements *sound like* and who tends to make them. It cannot check a fact. Keep this for the whole lab.
+:::
+
+## One row of LIAR
+
+```{=html}
+<div class="tracker"><span class="on">I · Meet the data</span><span>II · Question</span><span>III · Methods</span><span>IV · Two weeks</span><span>Share</span></div>
+```
+
+```{=html}
+<p class="nbref"><b>Roadmap</b> lines 16–40 <span>the 14 columns</span><i>together</i></p>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="62%"}
+```{=html}
+<div class="rowcard">
+  <div><b>What was said<small>statement, subjects</small></b><span>There are more pain clinics in Broward County than there are McDonald's in Broward County.</span></div>
+  <div class="fragment" data-fragment-index="1"><b>Who said it<small>speaker, job, state, party</small></b><span>dave-aronberg · state senator · Florida · democrat</span></div>
+  <div class="fragment" data-fragment-index="1"><b>Where<small>context</small></b><span>an editorial board interview</span></div>
+  <div class="fragment" data-fragment-index="2"><b>Their record<small>five counts</small></b><span>barely true 1 · false 0 · half true 1 · mostly true 0 · pants on fire 0</span></div>
+  <div class="ans fragment" data-fragment-index="3"><b>The rating<small>label, six levels</small></b><span>pants-fire · false · barely-true · half-true · mostly-true · <strong>true</strong></span></div>
+</div>
+```
+:::
+
+::: {.column width="38%"}
+::: {.ask style="font-size:0.75em"}
+What else would you want to know about this statement?
+:::
+
+::: {.fragment fragment-index=4}
+::: {.card .compact .line}
+[What is not in the table]{.ct}
+
+- the **date**
+- the fact-checker's **reasons**
+- the statements **nobody checked**
+:::
+:::
+
+::: {.fragment fragment-index=5}
+::: {.card .compact .dark}
+[Missing columns kill questions]{.ct}
+Check this before you fall in love with one.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 3 minutes. Skip first if behind.
+
+- One real row, the pain clinics. Ask what they would want to know before rating it. Then reveal what the table has, group by group: who, where, the record, the rating.
+- Click: the record. Five counts of earlier ratings for this speaker. Note in passing that there is no count for "true". We come back to these five columns, they hide a trap.
+- Click: the rating is the label, with an order.
+- Click: what is missing. No date: the paper says the statements are mostly from 2007 to 2016, but no column says when. No reasoning: the full report is on PolitiFact's site, not here. And no trace of statements that were never checked.
+- Click: the practical lesson for Part II.
+:::
+
+## Your turn A: read the paper {.yourturn}
+
+```{=html}
+<div class="timer" data-minutes="7"></div>
+```
+
+:::: {.yt}
+
+::: {.tasks}
+[Part I · lines 88–99 · in your group]{.lbl}
+
+Wang (2017), five pages. **Split it up**: one or two people per question, then tell each other.
+
+1. **What question** does the paper ask? *(start of section 3)*
+2. **Which models**, and how well do they do? *(Table 2)*
+3. **How is truth labelled**, and by whom? *(section 2)*
+4. **What did the paper not do** that you would find interesting? *(everyone)*
+:::
+
+::: {.cheat}
+::: {.hints}
+**How to read a paper in 7 minutes**
+
+- Abstract first, then the tables, then only the section you need
+- In Table 2, start with the row called **Majority**: what does that "model" do?
+- Skip the description of the neural network. You do not need it today
+:::
+
+::: {.stuck}
+**Where is it?**
+
+The link is in the roadmap, line 92, or search for *"Liar, Liar Pants on Fire" Wang 2017*.
+
+Write down your answer to question 4. You will need it in Part II.
+:::
+:::
+
+::::
+
+::: {.notes}
+Your turn, 7 minutes. Click the timer (or press T).
+
+- Walk around and check that groups split the paper up. Nobody needs to read all five pages.
+- Question 2: if a group says "27%, that is terrible", ask what they would compare it with.
+- Question 4 has no right answer. If a group is stuck, ask which of the 14 columns the paper hardly looks at.
+:::
+
+## Answers A: a paper is a plan {.solution}
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="50%"}
+```{=html}
+<table class="plan-t">
+  <tr><td class="k">Question</td><td>From a short statement alone, how well can a model predict its rating? Does information about the speaker help?</td></tr>
+  <tr class="fragment" data-fragment-index="1"><td class="k">Outcome</td><td>the label, six classes</td></tr>
+  <tr class="fragment" data-fragment-index="1"><td class="k">Features</td><td>the words; then the other columns</td></tr>
+  <tr class="fragment" data-fragment-index="2"><td class="k">Methods</td><td>logistic regression, support vector machine, neural networks</td></tr>
+  <tr class="fragment" data-fragment-index="3"><td class="k">Compared with</td><td>always guessing the commonest label</td></tr>
+  <tr class="fragment" data-fragment-index="4"><td class="k">Result</td><td>27% correct, against 21% for guessing</td></tr>
+</table>
+```
+
+::: {.fragment fragment-index=5}
+::: {.card .compact .dark}
+[Six lines: your group will fill in the first five]{.ct}
+If you cannot fill one in, the plan is not ready.
+:::
+:::
+:::
+
+::: {.column width="50%"}
+::: {.fragment fragment-index=4}
+```{r}
+#| echo: false
+#| fig-width: 6.4
+#| fig-height: 4.5
+paper_plot()
+```
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 4 minutes. Ask for each line before clicking.
+
+- Question: the paper has two, both at the start of section 3.
+- Click: outcome and features. Click: methods. Logistic regression is ours from Lab 4. The support vector machine and the neural networks are not part of this course.
+- Click: the comparison. The "Majority" row always predicts the commonest label. Ask why it is in the table at all.
+- Click: the result. On an axis from 0 to 100%, all the bars are short. The best model gets 27% right, guessing gets 21%. The plain logistic regression gets 25%: the neural network buys two to three points.
+- So is the paper a failure? No. It shows that words alone carry only a little information about truth, which is what the opening suggested. A small number with a clear comparison is a result.
+- Click: these lines are the template for your turns C to E.
+- Truth is labelled by PolitiFact's editors. The author re-checked a sample of 200 reports and agreed with them well (Cohen's kappa 0.82).
+:::
+
+## Your turn B: explore the data {.yourturn}
+
+```{=html}
+<div class="timer" data-minutes="8"></div>
+```
+
+:::: {.yt}
+
+::: {.tasks}
+[Part I · lines 42–80 and 101–109 · in your group]{.lbl}
+
+1. **Run the chunk at lines 46–80.** It is set to `eval: false`, so press the green arrow. How many rows?
+2. **Share these out**, one per person:
+    - How many statements have each **label**?
+    - Who are the most frequent **speakers**? How many speak only once?
+    - Which **parties**, **subjects** and **contexts** are common?
+    - **Read 10 statements.** Anything odd?
+3. **Tell each other** one thing that surprised you.
+:::
+
+::: {.cheat}
+[Syntax you need]{.lbl}
+
+```r
+liar_train |> count(label)
+liar_train |> count(speaker, sort = TRUE)
+
+# one row per subject
+liar_train |>
+  separate_longer_delim(subjects, ",") |>
+  count(subjects, sort = TRUE)
+
+# ten random statements
+liar_train |> slice_sample(n = 10) |> pull(statement)
+```
+
+::: {.stuck}
+**Stuck?**
+
+- `does not exist in current working directory`: the three `.tsv` files go into a folder called `data`, next to the roadmap
+- Far fewer rows than 10,269: keep `quote = ""` in `read_tsv()`
+:::
+:::
+
+::::
+
+::: {.notes}
+Your turn, 8 minutes. All of this is Lab 1 and Lab 2 material.
+
+- The dataset is a zip on the author's page (roadmap line 20). If the page is slow, have the three files ready to share.
+- Training set: 10,269 rows, 14 columns. Test 1,283, validation 1,284.
+- `subjects` holds several subjects separated by commas, so `count(subjects)` directly gives combinations. `separate_longer_delim()` is new: it makes one row per subject.
+- Fast finishers: cross `label` with `context` or `party`; plot the length of a statement against its label.
+:::
+
+## Answers B: what is in here? {.solution}
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="57%"}
+::: {.r-stack}
+::: {.fragment .fade-out fragment-index=1}
+```{r}
+#| echo: false
+#| fig-width: 6.8
+#| fig-height: 4.5
+label_plot(1, "1 · How many statements have each label?")
+```
+:::
+
+::: {.fragment fragment-index=1}
+```{r}
+#| echo: false
+#| fig-width: 6.8
+#| fig-height: 4.5
+speaker_plot()
+```
+:::
+:::
+:::
+
+::: {.column width="43%"}
+::: {.card .compact}
+[Labels: nearly balanced]{.ct}
+16% to 21% each. Only *pants-fire* is rare.
+:::
+
+::: {.fragment fragment-index=1}
+::: {.card .compact}
+[Speakers: very uneven]{.ct}
+`r big(nrow(spk))` speakers. `r pct(once)` appear once; Barack Obama appears `r spk$n[1]` times.
+:::
+:::
+
+::: {.fragment fragment-index=2}
+::: {.card .compact .line}
+[Some rows are odd]{.ct}
+"On gun policy": about `r round(n_flip, -1)` rows start with "On". Most rate a **change of position**, not a claim.
+:::
+:::
+
+::: {.fragment fragment-index=3}
+::: {.card .compact .dark}
+[Each one changes what you can ask]{.ct}
+And how long the cleaning takes.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 4 minutes. Take findings from the groups first, then click through.
+
+- Labels: balanced by design of the dataset, not because politics is balanced. It also means guessing gets about one in five.
+- Click: speakers. Left: most speakers appear once. Right: the few who appear over 100 times make up a good part of the statements. `r pct(test_seen)` of the test statements come from a speaker who is also in the training set. So a model that is given the speaker, or learns their favourite phrases, may be recognising people rather than falsehoods.
+- Click: PolitiFact also rates whether a politician changed position (the "Flip-O-Meter"). The paper merged those ratings into false, half-true and true (section 2). These rows often start with "On" and contain no claim. The count here is of rows starting with "On", so it includes a few ordinary sentences. Somebody reading ten statements has a fair chance of meeting one.
+- `speaker_job` is missing for `r pct(no_job)` of the rows.
+- Parties: 4,510 Republican, 3,345 Democrat and 1,746 "none", which includes chain emails, Facebook posts and blogs.
+- The common subjects are the economy, health care and taxes.
+:::
+
+## Some columns know the answer
+
+```{=html}
+<div class="tracker"><span class="on">I · Meet the data</span><span>II · Question</span><span>III · Methods</span><span>IV · Two weeks</span><span>Share</span></div>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="46%"}
+::: {.ask style="font-size:0.72em"}
+Their only statement in the data. The text is hidden. What was the rating?
+:::
+
+```{=html}
+<div class="rowcard" style="margin-bottom:6px"><div><b>Speaker</b><span>nfl-players-association</span></div></div>
+<div class="counts">
+  <div>pants on fire<b>0</b></div><div class="one">false<b>1</b></div><div>barely true<b>0</b></div><div>half true<b>0</b></div><div>mostly true<b>0</b></div>
+</div>
+```
+
+::: {.fragment fragment-index=1}
+::: {.card .compact .line}
+[False. The count gave it away]{.ct}
+Roadmap, line 34: the history counts "**including the current statement**". The answer is inside a feature. This is called **leakage**.
+:::
+:::
+
+::: {.fragment fragment-index=4}
+::: {.card .compact .dark}
+[Leave the five counts out]{.ct}
+And if a score looks too good, ask what the model could see.
+:::
+:::
+:::
+
+::: {.column width="54%"}
+::: {.r-stack}
+::: {.fragment .fade-in-then-out fragment-index=2}
+```{r}
+#| echo: false
+#| fig-width: 6.4
+#| fig-height: 4.2
+leak_step(1)
+```
+:::
+
+::: {.fragment fragment-index=3}
+```{r}
+#| echo: false
+#| fig-width: 6.4
+#| fig-height: 4.2
+leak_step(2)
+```
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 4 minutes. This slide saves groups from the most likely mistake with this dataset.
+
+- A real row with the text hidden. Ask for the rating. The room gets it at once, which is the problem.
+- Click: why. The counts were taken after the rating was made, so they contain it. The fancy word is leakage: information that would not be there at the moment of prediction.
+- Click: how bad is it? A random forest (Lab 5) that sees only these five numbers, not one word of the statement, gets `r pct(acc_hist)` of the test set right. The best model in the paper gets 27%.
+- Click: the paper says to subtract the current rating from the counts first (section 2). Ask whether the number will go down. It goes up, to `r pct(acc_minus)`. The reason: all statements by one speaker carry the same counts. After subtracting, the row whose "false" count is one lower than in the speaker's other rows is a false statement. The model learns each speaker's numbers from the training set and spots the missing one. For the most frequent speaker, the six labels get six different sets of counts.
+- Click: so drop the five columns from any prediction. You may still use them to describe speakers.
+- Both numbers were computed for this deck (random forest, default settings, trained on the training file, scored on the test file). They are not from the paper.
+:::
+
+# What could we ask? {.divider background-color="#8C0014"}
+
+::: {.kicker}
+Part II
+:::
+
+## Who chose these statements?
+
+```{=html}
+<div class="tracker"><span class="done">I · Meet the data</span><span class="on">II · Question</span><span>III · Methods</span><span>IV · Two weeks</span><span>Share</span></div>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="57%"}
+::: {.r-stack}
+::: {.fragment .fade-out fragment-index=1}
+```{r}
+#| echo: false
+#| fig-width: 6.8
+#| fig-height: 4.5
+pick_step(1)
+```
+:::
+
+::: {.fragment .fade-in-then-out fragment-index=1}
+```{r}
+#| echo: false
+#| fig-width: 6.8
+#| fig-height: 4.5
+pick_step(2)
+```
+:::
+
+::: {.fragment fragment-index=2}
+```{r}
+#| echo: false
+#| fig-width: 6.8
+#| fig-height: 4.5
+pick_step(3)
+```
+:::
+:::
+:::
+
+::: {.column width="43%"}
+::: {.ask style="font-size:0.75em"}
+`r pct(chain_false)` of these chain emails are rated *false* or *pants-fire*. So are `r pct(chain_false)` of **all** chain emails false?
+:::
+
+::: {.fragment fragment-index=2}
+::: {.card .compact .line}
+[We only see what was checked]{.ct}
+Fact-checkers pick statements that seem worth checking. The share among those can be far from the share among all.
+:::
+:::
+
+::: {.fragment fragment-index=3}
+::: {.card .compact .dark}
+[Say "among checked statements"]{.ct}
+The same holds for every comparison of speakers, parties or years. "Who lies more?" is not a question this data can answer.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 3 minutes.
+
+- The real data: `r nrow(chain)` chain emails. Ask the question and wait. Someone will say that nobody checks a boring email.
+- Click: a made-up world where we know everything. 400 emails, 30% of them false.
+- Click: a fact-checker picks 25 that look doubtful. Of those, 80% are false. Nobody did anything wrong. The share among the checked ones answers a different question.
+- Click: the wording to use. Groups will propose "which party lies more?" because the party column is right there. The honest version: "among the statements PolitiFact chose to check, do ratings differ by party?", and even then the difference could come from what gets picked. This is a limit of the sample, and it applies to both parties equally.
+- Predicting the label inside the dataset is fine. Just do not claim that the model would work on any statement you hear.
+:::
+
+## Three tests for a question
+
+```{=html}
+<div class="tracker"><span class="done">I · Meet the data</span><span class="on">II · Question</span><span>III · Methods</span><span>IV · Two weeks</span><span>Share</span></div>
+```
+
+::: {.ask style="font-size:0.75em"}
+Three of these questions fail. Which, and why?
+:::
+
+```{=html}
+<table class="plan-t tests">
+  <tr><th></th><th>1 · Do the columns exist?</th><th>2 · Is it about the right statements?</th><th>3 · Would you know if you had succeeded?</th></tr>
+  <tr><td>Are politicians lying more than they used to?</td><td><span class="no fragment" data-fragment-index="1">No: there is no date</span></td><td></td><td></td></tr>
+  <tr><td>What share of chain emails is false?</td><td><span class="yes fragment" data-fragment-index="2">Yes</span></td><td><span class="no fragment" data-fragment-index="2">No: only checked ones</span></td><td></td></tr>
+  <tr><td>Can AI detect fake news?</td><td><span class="yes fragment" data-fragment-index="3">Yes</span></td><td><span class="yes fragment" data-fragment-index="3">Yes, for checked ones</span></td><td><span class="no fragment" data-fragment-index="3">No: how well, and better than what?</span></td></tr>
+  <tr><td>Among checked statements, can the words alone separate <em>pants-fire</em> from <em>true</em> better than guessing?</td><td><span class="yes fragment" data-fragment-index="4">Yes</span></td><td><span class="yes fragment" data-fragment-index="4">Yes</span></td><td><span class="yes fragment" data-fragment-index="4">Yes: against guessing</span></td></tr>
+</table>
+```
+
+::: {.fragment fragment-index=5}
+::: {.card .compact .dark}
+[The last one sounds smaller. That is why it works]{.ct}
+It names the statements, the features, the outcome and the comparison. Not every question needs a prediction: "what themes come up in TV ads, and what in debates?" passes too.
+:::
+:::
+
+::: {.notes}
+Timing: 4 minutes. Give the room 30 seconds to read all four before the first click.
+
+- Click: no date column. This is the commonest idea for this dataset, and it is dead on arrival. (Some statements mention a year, but that is the year they talk about.)
+- Click: the columns exist, but the sample is wrong. That is the slide before.
+- Click: "AI", "detect" and "fake news" are all undefined. What counts as fake: *pants-fire* only, or everything below *half-true*? How good is good?
+- Click: the same idea, sharpened. It is the paper's question, made smaller: two classes instead of six.
+- Click: groups do not have to predict anything. Describing and finding structure (Labs 7, 8 and 10) are fine. Then test 3 becomes "could a reader check it?", for example by reading the top statements of each topic.
+:::
+
+## Your turn C: what will you ask? {.yourturn}
+
+```{=html}
+<div class="timer" data-minutes="8"></div>
+```
+
+:::: {.yt}
+
+::: {.tasks}
+[Part II · line 115 · in your group]{.lbl}
+
+1. **Alone, 2 minutes:** write down two questions you are curious about. No discussion yet.
+2. **Together, 4 minutes:** read them all out. Run each through the three tests. Pick one, or fix one.
+3. **Swap, 2 minutes:** read your question to the next table. They try to break it with the three tests.
+4. **Write the final version down**, in one sentence.
+:::
+
+::: {.cheat}
+::: {.hints}
+**Out of ideas? Start from a column**
+
+- `statement`: what makes some statements different from others?
+- `context`: a debate, a tweet, a TV ad
+- `subjects`: the economy, health care, education
+- `speaker_job`, `state_info`: who talks about what?
+- Or from your answer to "what did the paper not do?"
+:::
+
+::: {.stuck}
+**A sentence to fill in**
+
+Among checked statements **[which ones?]**, can we **[predict / group / describe]** **[what?]** from **[which columns?]**, better than **[what?]**
+
+Leave the last part out if you are not predicting.
+:::
+:::
+
+::::
+
+::: {.notes}
+Your turn, 8 minutes. Call out the three phases: 2, 4, 2.
+
+- The silent start matters: otherwise the first idea said out loud wins.
+- Do not supply questions. If a group is stuck, point at a column.
+- Typical problems: change over time (no date); which party lies more (selection); "predict the rating from the speaker's history" (leakage); five questions in one. Ask "which of these would you keep if you had only one week?"
+- If a group just takes the paper's question, ask what they change: other classes, one subject, one kind of context.
+:::
+
+# How would we answer it? {.divider background-color="#8C0014"}
+
+::: {.kicker}
+Part III
+:::
+
+## The term in seven questions
+
+```{=html}
+<div class="tracker"><span class="done">I · Meet the data</span><span class="done">II · Question</span><span class="on">III · Methods</span><span>IV · Two weeks</span><span>Share</span></div>
+```
+
+::: {.ask style="font-size:0.72em"}
+You have answered all of these. With which method?
+:::
+
+```{=html}
+<table class="plan-t term">
+  <tr><td>Does this person have diabetes?</td><td style="width:52%"><span class="fragment"><strong>Logistic regression</strong>, with a threshold · Lab 4</span></td></tr>
+  <tr><td>What do patients write about?</td><td><span class="fragment"><strong>Topic model</strong> · Lab 10</span></td></tr>
+  <tr><td>What final grade will a student get?</td><td><span class="fragment"><strong>Linear regression</strong> and lasso · Lab 3</span></td></tr>
+  <tr><td>Can a few scores sum up 24 ability tests?</td><td><span class="fragment"><strong>PCA</strong> (and MCA for categories) · Lab 7</span></td></tr>
+  <tr><td>What does childcare cost in a county?</td><td><span class="fragment"><strong>Tree, random forest, boosting</strong> · Lab 5</span></td></tr>
+  <tr><td>Is this GP review positive or negative?</td><td><span class="fragment"><strong>TF-IDF</strong>, then boosted trees · Lab 9</span></td></tr>
+  <tr><td>Which answers on a map belong together?</td><td><span class="fragment"><strong>k-means, DBSCAN</strong> · Lab 8</span></td></tr>
+</table>
+```
+
+::: {.notes}
+Timing: 4 minutes. Seven clicks, one per question, in mixed order on purpose. Let the room say the method before each click.
+
+- Keep it quick: 30 seconds each. If nobody remembers, ask "is there something to predict?" first.
+- Diabetes: kNN and trees would also be right. Ask why we needed a threshold.
+- Childcare: the data were split by year, because we wanted to predict the future.
+- The map in Lab 8 was the MCA map of survey answers from Lab 7.
+- Bridge: did anyone notice that the same two questions decide nearly all of these? Next slide.
+:::
+
+## Which method? Start from the outcome
+
+```{=html}
+<div class="tracker"><span class="done">I · Meet the data</span><span class="done">II · Question</span><span class="on">III · Methods</span><span>IV · Two weeks</span><span>Share</span></div>
+```
+
+```{=html}
+<div class="mp">
+  <div class="q" style="grid-column:1 / span 5">Is there a column you want to predict?</div>
+  <div class="br fragment" data-fragment-index="1" style="grid-column:1 / span 2">Yes. What type is it?</div>
+  <div class="br n fragment" data-fragment-index="2" style="grid-column:3 / span 3">No. What are you looking for?</div>
+  <div class="lf fragment" data-fragment-index="1"><b>A number</b>linear regression, lasso, trees<small>Labs 3, 5</small></div>
+  <div class="lf fragment" data-fragment-index="1"><b>A category</b>logistic regression, kNN, trees<small>Labs 4, 5, 9</small></div>
+  <div class="lf fragment" data-fragment-index="2"><b>Groups of rows</b>k-means, DBSCAN<small>Lab 8</small></div>
+  <div class="lf fragment" data-fragment-index="2"><b>Fewer columns</b>PCA, MCA<small>Lab 7</small></div>
+  <div class="lf fragment" data-fragment-index="2"><b>Themes in text</b>LSA, topic model<small>Lab 10</small></div>
+  <div class="wide fragment" data-fragment-index="3" style="grid-column:1 / span 5"><b>Using the statements?</b> Text has to become a table first: tokens, a document-feature matrix, TF-IDF (Labs 9 and 10). Plan time for it.</div>
+</div>
+```
+
+::: {.fragment fragment-index=4}
+::: {.ask style="font-size:0.75em;margin-top:0.6em"}
+Which box is your question in? Point to it.
+:::
+:::
+
+::: {.fragment fragment-index=5}
+::: {.card .compact .dark}
+[In no box?]{.ct}
+Then a good table or plot may be the answer (Labs 1 and 2). That is a method too.
+:::
+:::
+
+::: {.notes}
+Timing: 3 minutes.
+
+- One question first: is there an outcome? Ask it of two groups' questions.
+- Click: with an outcome, its type decides. The LIAR label is a category. It also has an order, which none of our methods use; a group may treat it as a number from 1 to 6, as long as they say so.
+- Click: without an outcome, it depends on what you are looking for.
+- Click: text needs an extra step, and it takes time. The code from Lab 9 works nearly unchanged on `statement`. Statements are short: 18 words on average.
+- Click: every group points to a box. If a group points to two, their question may be two questions.
+- Click: descriptive questions are allowed. "Which subjects come up in TV ads but not in debates?" needs `count()` and a plot.
+:::
+
+## Compared with what?
+
+```{=html}
+<div class="tracker"><span class="done">I · Meet the data</span><span class="done">II · Question</span><span class="on">III · Methods</span><span>IV · Two weeks</span><span>Share</span></div>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="57%"}
+::: {.r-stack}
+::: {.fragment .fade-out fragment-index=1}
+```{r}
+#| echo: false
+#| fig-width: 6.8
+#| fig-height: 4.4
+label_plot(1, "1 · Six labels")
+```
+:::
+
+::: {.fragment .fade-in-then-out fragment-index=1}
+```{r}
+#| echo: false
+#| fig-width: 6.8
+#| fig-height: 4.4
+label_plot(2, "2 · Always say “half-true”: right about one time in five")
+```
+:::
+
+::: {.fragment fragment-index=2}
+```{r}
+#| echo: false
+#| fig-width: 6.8
+#| fig-height: 4.4
+label_plot(3, "3 · Two labels: always say “more true”, right more than half the time")
+```
+:::
+:::
+:::
+
+::: {.column width="43%"}
+::: {.ask style="font-size:0.75em"}
+Your model gets 58% right. Good or bad?
+:::
+
+::: {.fragment fragment-index=1}
+::: {.card .compact}
+[With six labels: excellent]{.ct}
+Guessing gets `r pct(base6)` of the test set. The paper's best is 27%.
+:::
+:::
+
+::: {.fragment fragment-index=2}
+::: {.card .compact .line}
+[With two labels: barely anything]{.ct}
+Guessing gets `r pct(base2)`.
+:::
+:::
+
+::: {.fragment fragment-index=3}
+::: {.card .compact .dark}
+[Decide the comparison before the model]{.ct}
+The outcome is your choice: six labels, two, or only the extremes. Each choice has its own "guessing" score to beat.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 3 minutes.
+
+- Ask the question and take a vote. The right reaction is "compared with what?"
+- Click: with six labels, the best guess without any model is the commonest label. 58% would be more than twice the paper's best result, so good that you should suspect leakage.
+- Click: merge the labels into two halves: *pants-fire*, *false* and *barely-true* against the rest. Now guessing gets `r pct(base2)` of the test set, and 58% is nearly nothing.
+- Click: the choice of outcome comes first, then the score to beat, then the model. Merging is fine, but say why you cut where you cut. Is *barely-true* false? PolitiFact later renamed that rating "mostly false".
+- For groups without an outcome: your comparison is a reader. Can someone else name your topics or clusters in the same way?
+:::
+
+## Your turn D: how will you answer it? {.yourturn}
+
+```{=html}
+<div class="timer" data-minutes="7"></div>
+```
+
+:::: {.yt}
+
+::: {.tasks}
+[Part III · line 116 · in your group]{.lbl}
+
+Fill in the plan for your question:
+
+1. **Outcome:** which column? Will you change it? *(or: none)*
+2. **Features:** which columns? Which do you leave out, and why?
+3. **Methods:** one **simple** one, and one **better** one to try after
+4. **Compared with:** what score, or whose judgement, do you have to beat?
+5. **What could fool you?** Name one way the result could look good and be wrong.
+:::
+
+::: {.cheat}
+::: {.hints}
+**An example: the smaller version of the paper**
+
+- *Outcome:* `label`, only `pants-fire` and `true`
+- *Features:* the words of `statement`. Not the five counts
+- *Methods:* TF-IDF and logistic regression; then boosted trees
+- *Compared with:* always guessing the commoner of the two
+- *Fooled by:* recognising a speaker's phrases instead of falsehoods
+:::
+
+::: {.stuck}
+**Where is the code?**
+
+- Text to a table: Lab 9 · Topics: Lab 10
+- Split, fit, evaluate: Labs 3 and 4 · Tuning: Lab 5
+- Groups: Lab 8 · Fewer columns: Lab 7
+
+Here the split is done for you: `train`, `valid` and `test` are three files.
+:::
+:::
+
+::::
+
+::: {.notes}
+Your turn, 7 minutes.
+
+- Push for the simple method first. "Boosted trees and a neural network" is not a plan until there is something to compare them with.
+- Question 5 is the most useful one. Good answers: the five counts; the same speakers in training and test; classes of unequal size; topics that only reflect one frequent speaker; picking the best of twenty models on the test set.
+- For topic models and clusters: the choice of *K*, and reading meaning into noise.
+- The example uses the extremes, so classes are unequal: far more `true` than `pants-fire`. Accuracy alone would mislead there; they know F1 from Lab 4.
+:::
+
+## Two weeks: which plan would you pick?
+
+```{=html}
+<div class="tracker"><span class="done">I · Meet the data</span><span class="done">II · Question</span><span class="done">III · Methods</span><span class="on">IV · Two weeks</span><span>Share</span></div>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="62%"}
+::: {.r-stack}
+::: {.fragment .fade-out fragment-index=1}
+```{r}
+#| echo: false
+#| fig-width: 7.2
+#| fig-height: 4.6
+plan_step(1)
+```
+:::
+
+::: {.fragment .fade-in-then-out fragment-index=1}
+```{r}
+#| echo: false
+#| fig-width: 7.2
+#| fig-height: 4.6
+plan_step(2)
+```
+:::
+
+::: {.fragment fragment-index=2}
+```{r}
+#| echo: false
+#| fig-width: 7.2
+#| fig-height: 4.6
+plan_step(3)
+```
+:::
+:::
+:::
+
+::: {.column width="38%"}
+::: {.ask style="font-size:0.75em"}
+What if the model takes two days longer?
+:::
+
+::: {.fragment fragment-index=1}
+::: {.card .compact .line}
+[Then there is no write-up]{.ct}
+Everything waits for the step you can predict least.
+:::
+:::
+
+::: {.fragment fragment-index=2}
+::: {.card .compact}
+[Small version first]{.ct}
+Scored and written up by day 6. If the improvement runs late, drop it.
+:::
+:::
+
+::: {.fragment fragment-index=3}
+::: {.card .compact .dark}
+[Finish once, then improve]{.ct}
+Plan what you would **cut**.
+:::
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 3 minutes.
+
+- The first plan looks sensible. Ask what goes wrong if the model needs two more days.
+- Click: the write-up falls past the deadline. A model nobody can read about is worth nothing.
+- Click: the same ten days in another order. By day 5 there is a simple model with a score, by day 6 a full draft. From then on the group can stop at any point. The improvement is the only thing at risk.
+- Click: the rule. The days are an illustration, not a norm. But groups nearly always plan too little time for cleaning and for writing.
+:::
+
+## Your turn E: what fits in two weeks? {.yourturn}
+
+```{=html}
+<div class="timer" data-minutes="5"></div>
+```
+
+:::: {.yt}
+
+::: {.tasks}
+[Part IV · line 117 · in your group]{.lbl}
+
+1. **Must:** what is the smallest version that answers your question?
+2. **Could:** what one thing would you add if all goes well?
+3. **Won't:** what have you talked about that you will not do?
+4. **Biggest risk:** what is most likely to go wrong, and what will you do then?
+5. **Choose a speaker** for the next part.
+:::
+
+::: {.cheat}
+::: {.hints}
+**The example again**
+
+- *Must:* clean the statements, logistic regression, one score against guessing, two pages
+- *Could:* boosted trees, and a look at which words matter
+- *Won't:* neural networks, all six labels, the full PolitiFact reports
+- *Risk:* too few words per statement. Then we report that words alone are not enough
+:::
+
+::: {.stuck}
+**A check**
+
+Can you say who does what on day 1? If not, the first step is still too big.
+:::
+:::
+
+::::
+
+::: {.notes}
+Your turn, 5 minutes.
+
+- The "won't" list is the hardest and the most useful. Every group has one thing they like and should drop.
+- A weak result is a fine outcome if it was planned for: "words alone are not enough" is an answer.
+- Remind them to pick a speaker. Two minutes before the end, ask which group wants to start.
+:::
+
+## Share with the class
+
+```{=html}
+<div class="timer" data-minutes="1.5"></div>
+```
+
+```{=html}
+<div class="tracker" style="margin-top:0.2em"><span class="done">I · Meet the data</span><span class="done">II · Question</span><span class="done">III · Methods</span><span class="done">IV · Two weeks</span><span class="on">Share</span></div>
+```
+
+:::: {.columns style="align-items:start"}
+
+::: {.column width="56%"}
+```{=html}
+<div class="frames">
+  <p><b>Question.</b> "Among checked statements, we ask …"</p>
+  <p><b>Method.</b> "We would start with … and compare it with …"</p>
+  <p><b>Two weeks.</b> "At the least we would have …"</p>
+  <p><b>Risk.</b> "What worries us most is …"</p>
+</div>
+```
+:::
+
+::: {.column width="44%"}
+::: {.card .compact}
+[Speaking: 90 seconds]{.ct}
+Four sentences. No slides, no history of how you got there.
+:::
+
+::: {.card .compact .line}
+[Listening]{.ct}
+Which of the three tests is the hardest for this question? One table answers after each group.
+:::
+
+::: {.card .compact .dark}
+[At the end]{.ct}
+Same data, how many different questions?
+:::
+:::
+
+::::
+
+::: {.notes}
+Timing: 10 minutes. That is five groups at 90 seconds plus 30 seconds of feedback. With more than five groups, cut to 60 seconds each. Double-click the timer to reset it between groups.
+
+- After each group: one sentence on what is strong, one on the biggest risk. Ask one listening table which test is hardest.
+- Write the questions on the board as they come. At the end, sort them with the room: which predict, which group, which describe?
+- Worth pointing out if it comes up: two groups with the same question and different outcomes, or the same method for two very different questions.
+:::
+
+## Summary
+
+```{=html}
+<div class="tracker"><span class="done">I · Meet the data</span><span class="done">II · Question</span><span class="done">III · Methods</span><span class="done">IV · Two weeks</span><span class="on">Wrap-up</span></div>
+```
+
+```{=html}
+<div class="checks" style="grid-template-columns:1fr">
+  <div><b>1</b><span><strong>Know where the rows and columns come from.</strong> What is missing, who chose the statements, and whether a feature already contains the answer.</span></div>
+  <div><b>2</b><span><strong>Make the question small enough to fail.</strong> The columns exist, the statements are the right ones, and you would know if you had succeeded.</span></div>
+  <div><b>3</b><span><strong>Let the question choose the method.</strong> Is there an outcome, and what type? Then a simple model, a comparison, and only then something better.</span></div>
+  <div><b>4</b><span><strong>Finish a small version first.</strong> Improve it with the time that is left.</span></div>
+</div>
+```
+
+**Question:** which lab this term would you go back to first for your group's plan?
+
+::: {.notes}
+Wrap-up, 2 minutes.
+
+- The four cards are the four parts. They hold for any project, not only for LIAR.
+- Exit question: take two or three answers. It tells people what to revise.
+- This is the last lab of MY202A. At the start of term we loaded a table; today they planned a project on data they had not seen before. Thank them.
+:::
+
+## Further reading {.closing}
+
+- [Wang (2017), "Liar, Liar Pants on Fire"](https://sites.cs.ucsb.edu/~william/papers/acl2017.pdf): today's paper, five pages.
+- [The LIAR dataset](https://sites.cs.ucsb.edu/~william/software.html): for research use only. The original sources keep the copyright.
+- [Kapoor and Narayanan (2023), *Patterns*](https://doi.org/10.1016/j.patter.2023.100804): how often leakage has misled published research, and how to check for it.
+- [*Tidy Modeling with R*](https://www.tmwr.org) (Kuhn and Silge): the whole route from split to evaluation, with the functions you know. Free online.
+
+::: {.notes}
+- The history-count problem in LIAR is a textbook case for the Kapoor and Narayanan paper.
+:::
+
+## 30 seconds of feedback {.closing}
+
+:::: {.columns style="align-items:center"}
+
+::: {.column width="45%" style="text-align:center"}
+![](images/feedback-qr.svg){width="380" fig-alt="QR code linking to the feedback survey"}
+:::
+
+::: {.column width="55%"}
+::: {.card .dark}
+[How was today's lab?]{.ct}
+Scan the code, or open <a href="https://forms.gle/i3uobCAaGmkzf1ns7" style="color:#fff;text-decoration:underline">forms.gle/i3uobCAaGmkzf1ns7</a>. It takes 30 seconds. Thank you for this term.
+:::
+:::
+
+::::
+
+::: {.notes}
+- Leave this slide up while people pack up. Ask them to fill it in before leaving.
+:::
