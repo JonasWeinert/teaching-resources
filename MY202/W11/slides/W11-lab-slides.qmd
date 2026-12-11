@@ -1255,6 +1255,65 @@ Wrap-up, 2 minutes.
 - This is the last lab of MY202A. At the start of term we loaded a table; today they planned a project on data they had not seen before. Thank them.
 :::
 
+## From question to answer
+
+```{=html}
+<div class="tracker"><span class="done">I · Meet the data</span><span class="done">II · Question</span><span class="done">III · Methods</span><span class="done">IV · Two weeks</span><span class="on">Wrap-up</span></div>
+```
+
+::: {.ask style="font-size:0.72em"}
+What are the steps, and when do you have to go back?
+:::
+
+```{=html}
+<style>
+.flow { position: relative; width: 1104px; height: 420px; margin: 8px 0 0; transform: scale(1.086); transform-origin: 0 0; }
+.flow svg { position: absolute; left: 0; top: 0; overflow: visible; }
+.flow .fc { position: absolute; top: 70px; width: 164px; height: 224px; box-sizing: border-box; border: 2px solid #1F4E79; border-radius: 10px; background: #fff; padding: 10px 8px 8px 11px; text-align: left; color: #1A1A1A; font-size: 17px; line-height: 1.22; }
+.flow .fc b { display: block; font-family: "Montserrat", sans-serif; font-size: 17px; color: #1F4E79; margin-bottom: 8px; white-space: nowrap; }
+.flow .fc span { display: block; position: relative; padding-left: 21px; margin-bottom: 7px; }
+.flow .fc span::before { content: ""; position: absolute; left: 0; top: 3px; width: 11px; height: 11px; border: 1.5px solid #1A1A1A; border-radius: 2px; }
+.flow path.f { fill: none; stroke: #1A1A1A; stroke-width: 2.5; marker-end: url(#fw); }
+.flow path.b { fill: none; stroke: #E2001A; stroke-width: 2.5; stroke-dasharray: 7 5; marker-end: url(#bk); }
+.flow text { font-family: "Lato", sans-serif; font-size: 17px; font-weight: 700; fill: #E2001A; text-anchor: middle; }
+</style>
+<div class="flow">
+  <div class="fc fragment" data-fragment-index="1" style="left:0px"><b>1 · Question</b><span>One sentence</span><span>You would know if it failed</span></div>
+  <div class="fc fragment" data-fragment-index="1" style="left:188px"><b>2 · Data</b><span>The columns exist</span><span>You know who chose the rows</span><span>No column gives the answer away</span></div>
+  <div class="fc fragment" data-fragment-index="1" style="left:376px"><b>3 · Comparison</b><span>Test set put aside</span><span>The score to beat is written down</span></div>
+  <div class="fc fragment" data-fragment-index="2" style="left:564px"><b>4 · Model</b><span>Fits the outcome: number, category or none</span><span>A simple one first</span></div>
+  <div class="fc fragment" data-fragment-index="2" style="left:752px"><b>5 · Check</b><span>Beats the comparison in cross-validation</span><span>No outcome? The groups make sense</span></div>
+  <div class="fc fragment" data-fragment-index="2" style="left:940px"><b>6 · Answer</b><span>Test set used once, at the end</span><span>Says who it holds for, and who not</span></div>
+  <svg viewBox="0 0 1104 420" width="1104" height="420" role="img" aria-label="Six steps from question to answer, with four arrows that lead back to an earlier step">
+    <defs>
+      <marker id="fw" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="11" markerHeight="11" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1A1A1A"/></marker>
+      <marker id="bk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="13" markerHeight="13" markerUnits="userSpaceOnUse" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#E2001A"/></marker>
+    </defs>
+    <g class="fragment" data-fragment-index="1"><path class="f" d="M166,180 H187"/></g>
+    <g class="fragment" data-fragment-index="1"><path class="f" d="M354,180 H375"/></g>
+    <g class="fragment" data-fragment-index="2"><path class="f" d="M542,180 H563"/></g>
+    <g class="fragment" data-fragment-index="2"><path class="f" d="M730,180 H751"/></g>
+    <g class="fragment" data-fragment-index="2"><path class="f" d="M918,180 H939"/></g>
+    <g class="fragment" data-fragment-index="3"><path class="b" d="M270,68 V36 H82 V66"/><text x="186" y="25">The data cannot answer it? Change the question</text></g>
+    <g class="fragment" data-fragment-index="4"><path class="b" d="M834,68 V36 H646 V66"/><text x="740" y="25">Not good enough? Change the features or the model</text></g>
+    <g class="fragment" data-fragment-index="5"><path class="b" d="M834,296 V338 H270 V298"/><text x="552" y="328">Too good to be true? Look for leakage</text></g>
+    <g class="fragment" data-fragment-index="6"><path class="b" d="M1022,296 V392 H82 V298"/><text x="552" y="382">The answer raises the next question: start again, with data you have not used</text></g>
+  </svg>
+</div>
+```
+
+::: {.notes}
+Timing: 2 minutes. Not in the 90-minute plan: take it from the sharing. Six clicks: steps 1 to 3, steps 4 to 6, then one red arrow at a time.
+
+- Ask first: what would your group do on day one, and what could send you back? Then build the flow.
+- Black arrows go forward. Red dashed arrows go back. Going back is normal work, not failure.
+- Arrow 1, data to question: LIAR has no date column, so "did lies become more common?" cannot be answered. Change the question before you model anything.
+- Arrow 2, check to model: this is the loop you go round most often. Use cross-validation on the training data here, never the test set.
+- Arrow 3, check to data: the five history counts scored 40% without reading a word. A surprising score sends you back to the columns.
+- Arrow 4, answer to question: the test set is used up once you have looked at it. If you tune after that, the score no longer tells you how the model does on new data.
+- No outcome (clusters, topics)? Skip the score and the test set. Step 3 becomes "what would we compare the groups with?", and step 5 asks whether they make sense to someone who knows the subject and come back on a second run.
+:::
+
 ## Where to find datasets
 
 ```{=html}
